@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#171b26"/>
+      <stop offset="100%" stop-color="#0b0d12"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fb923c"/>
+      <stop offset="100%" stop-color="#ea580c"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="url(#bg)" stroke="#2b3245" stroke-width="2.5"/>
+  <circle cx="64" cy="64" r="37" fill="none" stroke="#242b3d" stroke-width="5"/>
+  <path d="M 64 27 A 37 37 0 1 1 31.5 81.5" fill="none" stroke="url(#accent)" stroke-width="5.5" stroke-linecap="round"/>
+  <g fill="#f1f5f9">
+    <path d="M64 46 C71 40, 81 44, 79 53 C75 56, 69 54, 64 51 Z"/>
+    <path d="M82 64 C88 71, 84 81, 75 79 C72 75, 74 69, 77 64 Z"/>
+    <path d="M64 82 C57 88, 47 84, 49 75 C53 72, 59 74, 64 77 Z"/>
+    <path d="M46 64 C40 57, 44 47, 53 49 C56 53, 54 59, 51 64 Z"/>
+  </g>
+  <circle cx="64" cy="64" r="7.5" fill="url(#accent)"/>
+</svg>

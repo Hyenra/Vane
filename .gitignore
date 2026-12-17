@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+native/osd/build/
+native/osd/vane-osd
+native/osd/asus-control-osd
+*.pkg.tar.zst
+pkg/
+src/*.egg-info/

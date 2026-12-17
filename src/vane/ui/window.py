@@ -1,0 +1,1216 @@
+"""Main GTK4 / Libadwaita window for ASUS Control Interface."""
+
+from __future__ import annotations
+
+import logging
+import threading
+from typing import Any, Callable
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Adw, Gdk, GLib, Gtk
+
+from ..hardware.sysfs import AsusHardware
+from ..i18n import i18n
+from ..models import (
+    AURA_MODES,
+    CURATED_SWATCHES,
+    FAN_PRESETS,
+    GPU_MODES,
+    PROFILES,
+    PersistentConfig,
+    ProfileFanConfig,
+)
+from ..osd_bridge import OsdBridge
+from ..protocol import DaemonClient
+from .widgets.fan_curve import FanCurveEditor
+from .widgets.gauges import TelemetryArcCard
+from .widgets.keyboard_preview import KeyboardAuraPreview
+
+log = logging.getLogger("vane.ui")
+
+PROFILE_ACCENTS: dict[str, tuple[float, float, float]] = {
+    "quiet": (0.22, 0.74, 0.97),       # #38BDF8 Arctic Blue
+    "balanced": (0.06, 0.73, 0.51),    # #10B981 Emerald
+    "performance": (0.98, 0.45, 0.09), # #F97316 Signal Amber/Orange
+}
+
+
+class AsusControlWindow(Adw.ApplicationWindow):
+    """Sleek, minimalist hardware control studio window."""
+
+    def __init__(
+        self,
+        application: Adw.Application,
+        client: DaemonClient,
+        osd: OsdBridge,
+        hide_on_close: bool = True,
+    ) -> None:
+        super().__init__(application=application)
+        self.add_css_class("asus-main-window")
+        self.set_title("Vane")
+        self.set_default_size(980, 690)
+        self.set_size_request(860, 600)
+        self.set_hide_on_close(hide_on_close)
+
+        self.client = client
+        self.osd = osd
+        self.local_hw = AsusHardware()
+        self.daemon_online = False
+
+        self.device_info: dict[str, Any] = self.local_hw.get_device_info()
+        self.config = PersistentConfig()
+        self.gpu_status: dict[str, Any] = self.local_hw.get_gpu_status()
+        self.gpu_transition_note: str = ""
+        self.editing_fan_profile: str = "balanced"
+        self._updating_ui = False
+        self._swatch_css_provider = Gtk.CssProvider()
+
+        display = Gdk.Display.get_default()
+        if display is not None:
+            Gtk.StyleContext.add_provider_for_display(
+                display,
+                self._swatch_css_provider,
+                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+            )
+
+        self._i18n_bindings: list[tuple[Any, str, str]] = []
+        self._nav_buttons: dict[str, Gtk.Button] = {}
+        self._profile_cards: dict[str, tuple[Gtk.Button, Gtk.Label]] = {}
+        self._gpu_cards_ov: dict[str, Gtk.Button] = {}
+        self._gpu_cards_sys: dict[str, Gtk.Button] = {}
+        self._bright_btns_ov: dict[int, Gtk.Button] = {}
+        self._bright_btns_aura: dict[int, Gtk.Button] = {}
+        self._aura_btns_ov: dict[int, Gtk.Button] = {}
+        self._aura_btns_full: dict[int, Gtk.Button] = {}
+        self._speed_btns: dict[int, Gtk.Button] = {}
+        self._bat_btns_ov: dict[int, Gtk.Button] = {}
+        self._bat_btns_sys: dict[int, Gtk.Button] = {}
+        self._fan_prof_btns: dict[str, Gtk.Button] = {}
+        self._swatch_btns: list[tuple[Gtk.Button, tuple[int, int, int]]] = []
+
+        self._build_layout()
+        i18n.subscribe(self._on_language_changed)
+
+        self.refresh_full_state()
+        self._poll_timer_id: int | None = None
+        self.connect("map", self._on_window_map)
+        self.connect("unmap", self._on_window_unmap)
+
+    # ------------------------------------------------------------------
+    # Helper for reactive TR / EN text binding
+    # ------------------------------------------------------------------
+    def _bind_text(self, widget: Any, key: str, setter: str = "set_text") -> Any:
+        getattr(widget, setter)(i18n.t(key))
+        self._i18n_bindings.append((widget, key, setter))
+        return widget
+
+    def _on_language_changed(self, lang: str) -> None:
+        for widget, key, setter in self._i18n_bindings:
+            getattr(widget, setter)(i18n.t(key))
+        self.btn_lang_tr.remove_css_class("active")
+        self.btn_lang_en.remove_css_class("active")
+        (self.btn_lang_tr if lang == "tr" else self.btn_lang_en).add_css_class("active")
+        self._sync_ui_from_state()
+
+    # ------------------------------------------------------------------
+    # Complete UI Construction
+    # ------------------------------------------------------------------
+    def _build_layout(self) -> None:
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.set_content(root)
+
+        # Custom sleek headerbar
+        header = Adw.HeaderBar()
+        header.add_css_class("asus-header")
+        header.set_show_title(True)
+
+        # Left title cluster: Brand + Model pill + Daemon status pill
+        left_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        left_box.set_valign(Gtk.Align.CENTER)
+
+        brand_lbl = Gtk.Label(label="Vane")
+        brand_lbl.add_css_class("brand-title")
+        left_box.append(brand_lbl)
+
+        board = self.device_info.get("board_name") or self.device_info.get("product_name", "Laptop")
+        bios = self.device_info.get("bios_version", "")
+        bios_short = bios.split(".")[-1] if "." in bios else bios
+        badge_txt = f"{board} • BIOS {bios_short}" if bios_short else board
+        self.model_badge = Gtk.Label(label=badge_txt)
+        self.model_badge.add_css_class("model-badge")
+        left_box.append(self.model_badge)
+
+        self.daemon_badge = Gtk.Label(label="")
+        left_box.append(self.daemon_badge)
+        header.pack_start(left_box)
+
+        # Center segmented navigation rail
+        nav_rail = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        nav_rail.add_css_class("nav-rail")
+        nav_rail.set_valign(Gtk.Align.CENTER)
+
+        for tab_id, key in (
+            ("overview", "nav_dashboard"),
+            ("fans", "nav_fans"),
+            ("aura", "nav_aura"),
+            ("system", "nav_system"),
+        ):
+            btn = Gtk.Button()
+            btn.add_css_class("nav-tab")
+            self._bind_text(btn, key, "set_label")
+            btn.connect("clicked", lambda _b, t=tab_id: self._switch_tab(t))
+            nav_rail.append(btn)
+            self._nav_buttons[tab_id] = btn
+
+        header.set_title_widget(nav_rail)
+
+        # Right cluster: TR | EN instant toggle
+        lang_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        lang_box.add_css_class("lang-box")
+        lang_box.set_valign(Gtk.Align.CENTER)
+
+        self.btn_lang_tr = Gtk.Button(label="TR")
+        self.btn_lang_tr.add_css_class("lang-btn")
+        self.btn_lang_tr.connect("clicked", lambda _b: self._select_language("tr"))
+
+        self.btn_lang_en = Gtk.Button(label="EN")
+        self.btn_lang_en.add_css_class("lang-btn")
+        self.btn_lang_en.connect("clicked", lambda _b: self._select_language("en"))
+
+        (self.btn_lang_tr if i18n.lang == "tr" else self.btn_lang_en).add_css_class("active")
+        lang_box.append(self.btn_lang_tr)
+        lang_box.append(self.btn_lang_en)
+        header.pack_end(lang_box)
+
+        root.append(header)
+
+        # Main scrollable stack container
+        self.stack = Gtk.Stack()
+        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.stack.set_transition_duration(130)
+        self.stack.set_vexpand(True)
+        self.stack.set_hexpand(True)
+
+        self.stack.add_named(self._wrap_scroll(self._build_overview_page()), "overview")
+        self.stack.add_named(self._wrap_scroll(self._build_fans_page()), "fans")
+        self.stack.add_named(self._wrap_scroll(self._build_aura_page()), "aura")
+        self.stack.add_named(self._wrap_scroll(self._build_system_page()), "system")
+
+        root.append(self.stack)
+        self._switch_tab("overview")
+
+    @staticmethod
+    def _wrap_scroll(child: Gtk.Widget) -> Gtk.ScrolledWindow:
+        sc = Gtk.ScrolledWindow()
+        sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sc.set_vexpand(True)
+        clamp = Adw.Clamp()
+        clamp.set_maximum_size(1040)
+        clamp.set_tightening_threshold(760)
+        clamp.set_child(child)
+        sc.set_child(clamp)
+        return sc
+
+    def _switch_tab(self, tab_id: str) -> None:
+        self.stack.set_visible_child_name(tab_id)
+        for k, btn in self._nav_buttons.items():
+            if k == tab_id:
+                btn.add_css_class("active")
+            else:
+                btn.remove_css_class("active")
+
+    # ------------------------------------------------------------------
+    # Page 1: Overview (Genel Bakış)
+    # ------------------------------------------------------------------
+    def _build_overview_page(self) -> Gtk.Widget:
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        page.set_margin_top(16)
+        page.set_margin_bottom(18)
+        page.set_margin_start(18)
+        page.set_margin_end(18)
+
+        # Optional daemon offline hint banner
+        self.offline_banner = Gtk.Label(xalign=0.0)
+        self.offline_banner.add_css_class("info-banner")
+        self.offline_banner.set_wrap(True)
+        self.offline_banner.set_visible(False)
+        page.append(self.offline_banner)
+
+        # 1. Live Telemetry 4-card strip
+        telem_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        telem_row.set_homogeneous(True)
+
+        self.gauge_cpu_temp = TelemetryArcCard(
+            i18n.t("cpu_temp"), max_value=100.0, accent_rgb=(0.22, 0.74, 0.97)
+        )
+        self._bind_text(self.gauge_cpu_temp, "cpu_temp", "set_title")
+
+        self.gauge_gpu_temp = TelemetryArcCard(
+            i18n.t("gpu_temp"), max_value=100.0, accent_rgb=(0.06, 0.73, 0.51)
+        )
+        self._bind_text(self.gauge_gpu_temp, "gpu_temp", "set_title")
+
+        self.gauge_cpu_fan = TelemetryArcCard(
+            i18n.t("cpu_fan"), max_value=6200.0, accent_rgb=(0.98, 0.45, 0.09)
+        )
+        self._bind_text(self.gauge_cpu_fan, "cpu_fan", "set_title")
+
+        self.gauge_gpu_fan = TelemetryArcCard(
+            i18n.t("gpu_fan"), max_value=6400.0, accent_rgb=(0.66, 0.33, 0.97)
+        )
+        self._bind_text(self.gauge_gpu_fan, "gpu_fan", "set_title")
+
+        for g in (
+            self.gauge_cpu_temp,
+            self.gauge_gpu_temp,
+            self.gauge_cpu_fan,
+            self.gauge_gpu_fan,
+        ):
+            telem_row.append(g)
+        page.append(telem_row)
+
+        # 2. Performance & Cooling Profile Section
+        prof_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=11)
+        prof_card.add_css_class("surface-card")
+
+        prof_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        prof_titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        prof_titles.set_hexpand(True)
+        lbl_p_eye = self._bind_text(Gtk.Label(xalign=0.0), "sec_power_profile")
+        lbl_p_eye.add_css_class("section-eyebrow")
+        lbl_p_sub = self._bind_text(Gtk.Label(xalign=0.0), "sec_power_sub")
+        lbl_p_sub.add_css_class("section-sub")
+        prof_titles.append(lbl_p_eye)
+        prof_titles.append(lbl_p_sub)
+        prof_hdr.append(prof_titles)
+
+        fn_chip = Gtk.Label(label="Fn + F5")
+        fn_chip.add_css_class("hotkey-chip")
+        fn_chip.set_valign(Gtk.Align.CENTER)
+        prof_hdr.append(fn_chip)
+        prof_card.append(prof_hdr)
+
+        prof_grid = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        prof_grid.set_homogeneous(True)
+
+        for prof_id, title_k, desc_k in (
+            ("quiet", "profile_quiet", "profile_quiet_desc"),
+            ("balanced", "profile_balanced", "profile_balanced_desc"),
+            ("performance", "profile_performance", "profile_performance_desc"),
+        ):
+            btn = Gtk.Button()
+            btn.add_css_class("mode-card")
+            inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+
+            top_r = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            t_lbl = self._bind_text(Gtk.Label(xalign=0.0), title_k)
+            t_lbl.add_css_class("card-title")
+            t_lbl.set_hexpand(True)
+
+            c_badge = self._bind_text(Gtk.Label(), "fan_custom_active")
+            c_badge.add_css_class("curve-badge")
+            c_badge.set_visible(False)
+
+            top_r.append(t_lbl)
+            top_r.append(c_badge)
+
+            d_lbl = self._bind_text(Gtk.Label(xalign=0.0), desc_k)
+            d_lbl.add_css_class("card-desc")
+            d_lbl.set_wrap(True)
+
+            inner.append(top_r)
+            inner.append(d_lbl)
+            btn.set_child(inner)
+            btn.connect("clicked", lambda _b, p=prof_id: self._on_select_profile(p))
+            prof_grid.append(btn)
+            self._profile_cards[prof_id] = (btn, c_badge)
+
+        prof_card.append(prof_grid)
+        page.append(prof_card)
+
+        # 3. GPU Routing Section (auto-hidden on iGPU-only ultrabooks)
+        caps = self.device_info.get("capabilities") or {}
+        has_dgpu_ctrl = bool(caps.get("gpu_mux") or caps.get("dgpu_eco"))
+
+        gpu_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=11)
+        gpu_card.add_css_class("surface-card")
+        gpu_card.set_visible(has_dgpu_ctrl)
+
+        gpu_titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        g_eye = self._bind_text(Gtk.Label(xalign=0.0), "sec_gpu_mode")
+        g_eye.add_css_class("section-eyebrow")
+        g_sub = self._bind_text(Gtk.Label(xalign=0.0), "sec_gpu_sub")
+        g_sub.add_css_class("section-sub")
+        gpu_titles.append(g_eye)
+        gpu_titles.append(g_sub)
+        gpu_card.append(gpu_titles)
+
+        gpu_grid = self._create_gpu_mode_row(self._gpu_cards_ov)
+        gpu_card.append(gpu_grid)
+
+        self.gpu_banner_ov = Gtk.Label(xalign=0.0)
+        self.gpu_banner_ov.add_css_class("info-banner")
+        self.gpu_banner_ov.set_wrap(True)
+        self.gpu_banner_ov.set_visible(False)
+        gpu_card.append(self.gpu_banner_ov)
+        page.append(gpu_card)
+
+        # 4. Bottom 2-column quick controls: Quick Aura + Battery/Display
+        bottom_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        bottom_row.set_homogeneous(True)
+
+        # Left: Quick Aura card
+        qa_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        qa_card.add_css_class("surface-card")
+
+        qa_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        qa_eye = self._bind_text(Gtk.Label(xalign=0.0), "sec_aura")
+        qa_eye.add_css_class("section-eyebrow")
+        qa_eye.set_hexpand(True)
+        qa_chip = Gtk.Label(label="Fn + F4")
+        qa_chip.add_css_class("hotkey-chip")
+        qa_hdr.append(qa_eye)
+        qa_hdr.append(qa_chip)
+        qa_card.append(qa_hdr)
+
+        b_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        b_row.set_homogeneous(True)
+        for lvl in range(4):
+            btn = self._bind_text(Gtk.Button(), f"bright_{lvl}", "set_label")
+            btn.add_css_class("seg-pill")
+            btn.connect("clicked", lambda _b, v=lvl: self._on_set_aura(brightness=v))
+            b_row.append(btn)
+            self._bright_btns_ov[lvl] = btn
+        qa_card.append(b_row)
+
+        m_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        m_row.set_homogeneous(True)
+        for m_idx, m_key in AURA_MODES:
+            btn = self._bind_text(Gtk.Button(), m_key, "set_label")
+            btn.add_css_class("seg-pill")
+            btn.connect("clicked", lambda _b, v=m_idx: self._on_set_aura(mode=v))
+            m_row.append(btn)
+            self._aura_btns_ov[m_idx] = btn
+        qa_card.append(m_row)
+        bottom_row.append(qa_card)
+
+        # Right: Battery Limit & Panel Overdrive
+        bd_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        bd_card.add_css_class("surface-card")
+
+        bd_eye = self._bind_text(Gtk.Label(xalign=0.0), "sec_battery")
+        bd_eye.add_css_class("section-eyebrow")
+        bd_card.append(bd_eye)
+
+        bat_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        bat_row.set_homogeneous(True)
+        for lim, l_key in ((60, "bat_60"), (80, "bat_80"), (100, "bat_100")):
+            btn = Gtk.Button(label=f"{lim}%")
+            btn.set_tooltip_text(i18n.t(l_key))
+            btn.add_css_class("seg-pill")
+            btn.connect("clicked", lambda _b, v=lim: self._on_set_charge_limit(v))
+            bat_row.append(btn)
+            self._bat_btns_ov[lim] = btn
+        bd_card.append(bat_row)
+
+        od_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        od_row.set_margin_top(2)
+        od_lbl_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        od_lbl_box.set_hexpand(True)
+        od_t = self._bind_text(Gtk.Label(xalign=0.0), "panel_od")
+        od_t.add_css_class("card-title")
+        od_d = self._bind_text(Gtk.Label(xalign=0.0), "panel_od_desc")
+        od_d.add_css_class("card-desc")
+        od_lbl_box.append(od_t)
+        od_lbl_box.append(od_d)
+
+        self.sw_overdrive_ov = Gtk.Switch()
+        self.sw_overdrive_ov.set_valign(Gtk.Align.CENTER)
+        self.sw_overdrive_ov.connect("notify::active", self._on_overdrive_toggled)
+
+        od_row.append(od_lbl_box)
+        od_row.append(self.sw_overdrive_ov)
+        bd_card.append(od_row)
+
+        bottom_row.append(bd_card)
+        page.append(bottom_row)
+        return page
+
+    def _create_gpu_mode_row(self, registry: dict[str, Gtk.Button]) -> Gtk.Box:
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        row.set_homogeneous(True)
+        for g_id, t_key, d_key in (
+            ("eco", "gpu_eco", "gpu_eco_desc"),
+            ("hybrid", "gpu_hybrid", "gpu_hybrid_desc"),
+            ("ultimate", "gpu_ultimate", "gpu_ultimate_desc"),
+        ):
+            btn = Gtk.Button()
+            btn.add_css_class("mode-card")
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            t_lbl = self._bind_text(Gtk.Label(xalign=0.0), t_key)
+            t_lbl.add_css_class("card-title")
+            d_lbl = self._bind_text(Gtk.Label(xalign=0.0), d_key)
+            d_lbl.add_css_class("card-desc")
+            d_lbl.set_wrap(True)
+            box.append(t_lbl)
+            box.append(d_lbl)
+            btn.set_child(box)
+            btn.connect("clicked", lambda _b, m=g_id: self._on_select_gpu_mode(m))
+            row.append(btn)
+            registry[g_id] = btn
+        return row
+
+    # ------------------------------------------------------------------
+    # Page 2: 8-Point Hardware Fan Curves (Fan Eğrileri)
+    # ------------------------------------------------------------------
+    def _build_fans_page(self) -> Gtk.Widget:
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        page.set_margin_top(16)
+        page.set_margin_bottom(18)
+        page.set_margin_start(18)
+        page.set_margin_end(18)
+
+        ctrl_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        ctrl_card.add_css_class("surface-card")
+
+        # Top row: Eyebrow + Profile Target Tabs
+        top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        titles.set_hexpand(True)
+        f_eye = self._bind_text(Gtk.Label(xalign=0.0), "sec_fan_studio")
+        f_eye.add_css_class("section-eyebrow")
+        f_sub = self._bind_text(Gtk.Label(xalign=0.0), "sec_fan_sub")
+        f_sub.add_css_class("section-sub")
+        titles.append(f_eye)
+        titles.append(f_sub)
+        top_row.append(titles)
+
+        prof_tabs = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        prof_tabs.set_valign(Gtk.Align.CENTER)
+        for p_id, p_key in (
+            ("quiet", "profile_quiet"),
+            ("balanced", "profile_balanced"),
+            ("performance", "profile_performance"),
+        ):
+            btn = self._bind_text(Gtk.Button(), p_key, "set_label")
+            btn.add_css_class("seg-pill")
+            btn.connect("clicked", lambda _b, p=p_id: self._select_fan_edit_profile(p))
+            prof_tabs.append(btn)
+            self._fan_prof_btns[p_id] = btn
+        top_row.append(prof_tabs)
+        ctrl_card.append(top_row)
+
+        # Second row: Enable custom switch + Apply / Reset buttons
+        toggle_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        sw_lbl = self._bind_text(Gtk.Label(xalign=0.0), "fan_custom_toggle")
+        sw_lbl.add_css_class("card-title")
+        sw_lbl.set_hexpand(True)
+
+        self.sw_fan_custom = Gtk.Switch()
+        self.sw_fan_custom.set_valign(Gtk.Align.CENTER)
+        self.sw_fan_custom.connect("notify::active", self._on_fan_custom_switch)
+
+        btn_reset = self._bind_text(Gtk.Button(), "fan_reset_bios", "set_label")
+        btn_reset.add_css_class("subtle-action")
+        btn_reset.connect("clicked", self._on_reset_fan_bios)
+
+        btn_apply = self._bind_text(Gtk.Button(), "fan_apply", "set_label")
+        btn_apply.add_css_class("primary-action")
+        btn_apply.connect("clicked", self._on_apply_fan_curves)
+
+        toggle_row.append(sw_lbl)
+        toggle_row.append(self.sw_fan_custom)
+        toggle_row.append(btn_reset)
+        toggle_row.append(btn_apply)
+        ctrl_card.append(toggle_row)
+
+        # Third row: One-click calibrated presets
+        preset_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        p_lbl = self._bind_text(Gtk.Label(xalign=0.0), "fan_preset_label")
+        p_lbl.add_css_class("card-desc")
+        preset_row.append(p_lbl)
+
+        for preset_id, label_k in (
+            ("silent_zero", "preset_silent_zero"),
+            ("ac_balanced", "preset_ac_balanced"),
+            ("ac_turbo", "preset_ac_turbo"),
+            ("max_cool", "preset_max_cool"),
+        ):
+            p_btn = self._bind_text(Gtk.Button(), label_k, "set_label")
+            p_btn.add_css_class("seg-pill")
+            p_btn.connect("clicked", lambda _b, pid=preset_id: self._load_fan_preset(pid))
+            preset_row.append(p_btn)
+
+        ctrl_card.append(preset_row)
+        page.append(ctrl_card)
+
+        # Dual side-by-side Cairo 8-point Curve Editors
+        editors_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        editors_row.set_homogeneous(True)
+
+        self.cpu_curve_editor = FanCurveEditor(
+            i18n.t("fan_cpu_curve"),
+            accent_rgb=(0.98, 0.45, 0.09),
+        )
+        self._bind_text(self.cpu_curve_editor, "fan_cpu_curve", "set_title")
+
+        self.gpu_curve_editor = FanCurveEditor(
+            i18n.t("fan_gpu_curve"),
+            accent_rgb=(0.22, 0.74, 0.97),
+        )
+        self._bind_text(self.gpu_curve_editor, "fan_gpu_curve", "set_title")
+
+        editors_row.append(self.cpu_curve_editor)
+        editors_row.append(self.gpu_curve_editor)
+        page.append(editors_row)
+        return page
+
+    # ------------------------------------------------------------------
+    # Page 3: Keyboard Aura Studio (Klavye Aura)
+    # ------------------------------------------------------------------
+    def _build_aura_page(self) -> Gtk.Widget:
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        page.set_margin_top(16)
+        page.set_margin_bottom(18)
+        page.set_margin_start(18)
+        page.set_margin_end(18)
+
+        # Live vector TUF A15 keyboard visualizer card
+        prev_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        prev_card.add_css_class("surface-card")
+
+        hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        t_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        t_box.set_hexpand(True)
+        a_eye = self._bind_text(Gtk.Label(xalign=0.0), "sec_aura")
+        a_eye.add_css_class("section-eyebrow")
+        a_sub = self._bind_text(Gtk.Label(xalign=0.0), "sec_aura_sub")
+        a_sub.add_css_class("section-sub")
+        t_box.append(a_eye)
+        t_box.append(a_sub)
+        hdr.append(t_box)
+
+        chip = Gtk.Label(label="Fn + F4  •  Fn + ↑/↓")
+        chip.add_css_class("hotkey-chip")
+        chip.set_valign(Gtk.Align.CENTER)
+        hdr.append(chip)
+        prev_card.append(hdr)
+
+        self.kbd_preview = KeyboardAuraPreview()
+        prev_card.append(self.kbd_preview)
+        page.append(prev_card)
+
+        # Controls Split Row
+        split = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        split.set_homogeneous(True)
+
+        # Left card: Effect + Brightness + Speed
+        left_c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        left_c.add_css_class("surface-card")
+
+        lbl_eff = self._bind_text(Gtk.Label(xalign=0.0), "aura_effect")
+        lbl_eff.add_css_class("card-title")
+        left_c.append(lbl_eff)
+
+        eff_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        eff_row.set_homogeneous(True)
+        for m_idx, m_key in AURA_MODES:
+            btn = self._bind_text(Gtk.Button(), m_key, "set_label")
+            btn.add_css_class("seg-pill")
+            btn.connect("clicked", lambda _b, v=m_idx: self._on_set_aura(mode=v))
+            eff_row.append(btn)
+            self._aura_btns_full[m_idx] = btn
+        left_c.append(eff_row)
+
+        lbl_br = self._bind_text(Gtk.Label(xalign=0.0), "aura_brightness")
+        lbl_br.add_css_class("card-title")
+        left_c.append(lbl_br)
+
+        br_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        br_row.set_homogeneous(True)
+        for lvl in range(4):
+            btn = self._bind_text(Gtk.Button(), f"bright_{lvl}", "set_label")
+            btn.add_css_class("seg-pill")
+            btn.connect("clicked", lambda _b, v=lvl: self._on_set_aura(brightness=v))
+            br_row.append(btn)
+            self._bright_btns_aura[lvl] = btn
+        left_c.append(br_row)
+
+        lbl_sp = self._bind_text(Gtk.Label(xalign=0.0), "aura_speed")
+        lbl_sp.add_css_class("card-title")
+        left_c.append(lbl_sp)
+
+        sp_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        sp_row.set_homogeneous(True)
+        for s_idx in range(3):
+            btn = self._bind_text(Gtk.Button(), f"speed_{s_idx}", "set_label")
+            btn.add_css_class("seg-pill")
+            btn.connect("clicked", lambda _b, v=s_idx: self._on_set_aura(speed=v))
+            sp_row.append(btn)
+            self._speed_btns[s_idx] = btn
+        left_c.append(sp_row)
+
+        split.append(left_c)
+
+        # Right card: Curated Swatches + Full RGB Color Dialog + Sleep Lighting Toggle
+        right_c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        right_c.add_css_class("surface-card")
+
+        lbl_sw = self._bind_text(Gtk.Label(xalign=0.0), "aura_presets")
+        lbl_sw.add_css_class("card-title")
+        right_c.append(lbl_sw)
+
+        sw_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        swatch_css_rules: list[str] = []
+        for idx, (sw_name, (sr, sg, sb)) in enumerate(CURATED_SWATCHES):
+            cls_name = f"swatch-c-{idx}"
+            swatch_css_rules.append(
+                f"button.{cls_name} {{ background-color: rgb({sr}, {sg}, {sb}); }}"
+            )
+            s_btn = Gtk.Button()
+            s_btn.set_tooltip_text(sw_name)
+            s_btn.add_css_class("swatch-btn")
+            s_btn.add_css_class(cls_name)
+            s_btn.connect(
+                "clicked",
+                lambda _b, rgb=(sr, sg, sb): self._on_set_aura(
+                    red=rgb[0], green=rgb[1], blue=rgb[2]
+                ),
+            )
+            sw_row.append(s_btn)
+            self._swatch_btns.append((s_btn, (sr, sg, sb)))
+
+        self._swatch_css_provider.load_from_string("\n".join(swatch_css_rules))
+        right_c.append(sw_row)
+
+        picker_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        p_lbl = self._bind_text(Gtk.Label(xalign=0.0), "aura_color")
+        p_lbl.add_css_class("card-desc")
+        p_lbl.set_hexpand(True)
+
+        color_dialog = Gtk.ColorDialog()
+        color_dialog.set_with_alpha(False)
+        self.color_btn = Gtk.ColorDialogButton(dialog=color_dialog)
+        self.color_btn.connect("notify::rgba", self._on_custom_color_picked)
+
+        picker_row.append(p_lbl)
+        picker_row.append(self.color_btn)
+        right_c.append(picker_row)
+
+        # Sleep animation switch
+        sl_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        sl_row.set_margin_top(6)
+        sl_txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        sl_txt.set_hexpand(True)
+        sl_t = self._bind_text(Gtk.Label(xalign=0.0), "kbd_sleep_anim")
+        sl_t.add_css_class("card-title")
+        sl_d = self._bind_text(Gtk.Label(xalign=0.0), "kbd_sleep_anim_desc")
+        sl_d.add_css_class("card-desc")
+        sl_d.set_wrap(True)
+        sl_txt.append(sl_t)
+        sl_txt.append(sl_d)
+
+        self.sw_kbd_sleep = Gtk.Switch()
+        self.sw_kbd_sleep.set_valign(Gtk.Align.CENTER)
+        self.sw_kbd_sleep.connect("notify::active", self._on_kbd_sleep_toggled)
+
+        sl_row.append(sl_txt)
+        sl_row.append(self.sw_kbd_sleep)
+        right_c.append(sl_row)
+
+        split.append(right_c)
+        page.append(split)
+        return page
+
+    # ------------------------------------------------------------------
+    # Page 4: GPU & System (GPU ve Sistem)
+    # ------------------------------------------------------------------
+    def _build_system_page(self) -> Gtk.Widget:
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        page.set_margin_top(16)
+        page.set_margin_bottom(18)
+        page.set_margin_start(18)
+        page.set_margin_end(18)
+
+        # GPU card
+        g_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=11)
+        g_card.add_css_class("surface-card")
+        g_eye = self._bind_text(Gtk.Label(xalign=0.0), "sec_gpu_mode")
+        g_eye.add_css_class("section-eyebrow")
+        g_card.append(g_eye)
+        g_card.append(self._create_gpu_mode_row(self._gpu_cards_sys))
+
+        self.gpu_banner_sys = Gtk.Label(xalign=0.0)
+        self.gpu_banner_sys.add_css_class("info-banner")
+        self.gpu_banner_sys.set_wrap(True)
+        self.gpu_banner_sys.set_visible(False)
+        g_card.append(self.gpu_banner_sys)
+        page.append(g_card)
+
+        # Battery Health & Panel Overdrive full card
+        b_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        b_card.add_css_class("surface-card")
+        b_eye = self._bind_text(Gtk.Label(xalign=0.0), "sec_battery")
+        b_eye.add_css_class("section-eyebrow")
+        b_card.append(b_eye)
+
+        b_hdr = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        bt_lbl = self._bind_text(Gtk.Label(xalign=0.0), "battery_limit")
+        bt_lbl.add_css_class("card-title")
+        bd_lbl = self._bind_text(Gtk.Label(xalign=0.0), "battery_limit_desc")
+        bd_lbl.add_css_class("card-desc")
+        b_hdr.append(bt_lbl)
+        b_hdr.append(bd_lbl)
+        b_card.append(b_hdr)
+
+        b_pills = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        b_pills.set_homogeneous(True)
+        for lim, l_key in ((60, "bat_60"), (80, "bat_80"), (100, "bat_100")):
+            btn = self._bind_text(Gtk.Button(), l_key, "set_label")
+            btn.add_css_class("seg-pill")
+            btn.connect("clicked", lambda _b, v=lim: self._on_set_charge_limit(v))
+            b_pills.append(btn)
+            self._bat_btns_sys[lim] = btn
+        b_card.append(b_pills)
+
+        od_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        od_txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        od_txt.set_hexpand(True)
+        ot = self._bind_text(Gtk.Label(xalign=0.0), "panel_od")
+        ot.add_css_class("card-title")
+        od = self._bind_text(Gtk.Label(xalign=0.0), "panel_od_desc")
+        od.add_css_class("card-desc")
+        od_txt.append(ot)
+        od_txt.append(od)
+
+        self.sw_overdrive_sys = Gtk.Switch()
+        self.sw_overdrive_sys.set_valign(Gtk.Align.CENTER)
+        self.sw_overdrive_sys.connect("notify::active", self._on_overdrive_toggled)
+        od_row.append(od_txt)
+        od_row.append(self.sw_overdrive_sys)
+        b_card.append(od_row)
+        page.append(b_card)
+
+        # Hotkeys & Wayland OSD Card
+        hk_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        hk_card.add_css_class("surface-card")
+
+        hk_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        hk_t_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        hk_t_box.set_hexpand(True)
+        hk_t = self._bind_text(Gtk.Label(xalign=0.0), "hotkeys_status")
+        hk_t.add_css_class("card-title")
+        hk_d = self._bind_text(Gtk.Label(xalign=0.0), "hotkeys_ready")
+        hk_d.add_css_class("card-desc")
+        hk_t_box.append(hk_t)
+        hk_t_box.append(hk_d)
+        hk_top.append(hk_t_box)
+
+        btn_osd = self._bind_text(Gtk.Button(), "osd_test_btn", "set_label")
+        btn_osd.add_css_class("primary-action")
+        btn_osd.set_valign(Gtk.Align.CENTER)
+        btn_osd.connect("clicked", self._on_test_osd)
+        hk_top.append(btn_osd)
+        hk_card.append(hk_top)
+
+        hk_grid = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        for key_label in ("Armoury Crate", "Fn + F5", "Fn + F4", "Fn + ↑ / ↓", "Fn + F10"):
+            chip = Gtk.Label(label=key_label)
+            chip.add_css_class("hotkey-chip")
+            hk_grid.append(chip)
+        hk_card.append(hk_grid)
+
+        page.append(hk_card)
+        return page
+
+    # ------------------------------------------------------------------
+    # State Sync & RPC Dispatch
+    # ------------------------------------------------------------------
+    def refresh_full_state(self) -> None:
+        if self.client.is_available():
+            try:
+                data = self.client.request("get_state")
+                self.daemon_online = True
+                self.device_info = data.get("device", self.device_info)
+                self.config = PersistentConfig.from_dict(data.get("config") or {})
+                self.gpu_status = data.get("gpu", self.gpu_status)
+                i18n.set_lang(self.config.language)
+                self._sync_ui_from_state()
+                self._apply_telemetry_to_ui(data.get("telemetry") or {})
+                return
+            except Exception as exc:
+                log.warning("Daemon RPC failed, falling back to direct read-only sysfs: %s", exc)
+
+        # Read-only direct sysfs fallback when daemon is not started yet
+        self.daemon_online = False
+        self.config.profile = self.local_hw.get_profile()
+        self.config.charge_limit = self.local_hw.get_charge_limit()
+        self.config.panel_overdrive = self.local_hw.get_panel_overdrive()
+        self.config.aura.brightness = self.local_hw.get_kbd_brightness()
+        self.gpu_status = self.local_hw.get_gpu_status()
+        self.config.desired_gpu_mode = self.gpu_status["mode"]
+        hw_fc = self.local_hw.read_hardware_fan_curves()
+        if hw_fc.get("supported") and hw_fc.get("cpu"):
+            self.config.fan_curves[self.config.profile] = ProfileFanConfig(
+                enabled=bool(hw_fc.get("enabled", False)),
+                cpu=hw_fc["cpu"],
+                gpu=hw_fc["gpu"],
+            )
+        self._sync_ui_from_state()
+        self._apply_telemetry_to_ui(self.local_hw.get_telemetry())
+
+    def _sync_ui_from_state(self) -> None:
+        self._updating_ui = True
+        try:
+            # Daemon status badge
+            self.daemon_badge.remove_css_class("status-pill-ok")
+            self.daemon_badge.remove_css_class("status-pill-warn")
+            if self.daemon_online:
+                self.daemon_badge.set_text(f"● {i18n.t('daemon_connected')}")
+                self.daemon_badge.add_css_class("status-pill-ok")
+                self.offline_banner.set_visible(False)
+            else:
+                self.daemon_badge.set_text(f"● {i18n.t('daemon_readonly')}")
+                self.daemon_badge.add_css_class("status-pill-warn")
+                self.offline_banner.set_text(
+                    f"{i18n.t('daemon_start_hint')}  (sudo ./install.sh)"
+                )
+                self.offline_banner.set_visible(True)
+
+            # Profile cards
+            for p_id, (btn, c_badge) in self._profile_cards.items():
+                for cls in ("active-quiet", "active-balanced", "active-performance"):
+                    btn.remove_css_class(cls)
+                if p_id == self.config.profile:
+                    btn.add_css_class(f"active-{p_id}")
+                fc_obj = self.config.fan_curves.get(p_id)
+                c_badge.set_visible(bool(fc_obj and fc_obj.enabled))
+
+            # GPU cards
+            active_gpu = self.config.desired_gpu_mode or self.gpu_status.get("mode", "hybrid")
+            for reg in (self._gpu_cards_ov, self._gpu_cards_sys):
+                for g_id, btn in reg.items():
+                    for cls in ("active-gpu-eco", "active-gpu-hybrid", "active-gpu-ultimate"):
+                        btn.remove_css_class(cls)
+                    if g_id == active_gpu:
+                        btn.add_css_class(f"active-gpu-{g_id}")
+
+            pending_reb = bool(self.gpu_status.get("pending_reboot")) or (
+                self.gpu_transition_note == "pending_reboot"
+            )
+            deferred_eco = self.gpu_transition_note == "deferred_eco" or (
+                self.config.desired_gpu_mode == "eco" and self.gpu_status.get("mode") != "eco"
+            )
+            for banner in (self.gpu_banner_ov, self.gpu_banner_sys):
+                if pending_reb:
+                    banner.set_text(i18n.t("gpu_pending_reboot"))
+                    banner.set_visible(True)
+                elif deferred_eco:
+                    banner.set_text(i18n.t("gpu_pending_eco"))
+                    banner.set_visible(True)
+                else:
+                    banner.set_visible(False)
+
+            # Aura buttons & live preview
+            aura = self.config.aura
+            for reg in (self._bright_btns_ov, self._bright_btns_aura):
+                for lvl, btn in reg.items():
+                    if lvl == aura.brightness:
+                        btn.add_css_class("active")
+                    else:
+                        btn.remove_css_class("active")
+
+            for reg in (self._aura_btns_ov, self._aura_btns_full):
+                for m_idx, btn in reg.items():
+                    if m_idx == aura.mode:
+                        btn.add_css_class("active")
+                    else:
+                        btn.remove_css_class("active")
+
+            for s_idx, btn in self._speed_btns.items():
+                if s_idx == aura.speed:
+                    btn.add_css_class("active")
+                else:
+                    btn.remove_css_class("active")
+
+            cur_rgb = (aura.red, aura.green, aura.blue)
+            for s_btn, s_rgb in self._swatch_btns:
+                if s_rgb == cur_rgb:
+                    s_btn.add_css_class("active")
+                else:
+                    s_btn.remove_css_class("active")
+
+            rgba = Gdk.RGBA()
+            rgba.red = aura.red / 255.0
+            rgba.green = aura.green / 255.0
+            rgba.blue = aura.blue / 255.0
+            rgba.alpha = 1.0
+            self.color_btn.set_rgba(rgba)
+            self.sw_kbd_sleep.set_active(aura.sleep)
+            self.kbd_preview.set_aura_state(
+                aura.brightness, aura.mode, aura.red, aura.green, aura.blue, aura.speed
+            )
+
+            # Battery & Panel Overdrive
+            for reg in (self._bat_btns_ov, self._bat_btns_sys):
+                for lim, btn in reg.items():
+                    if abs(self.config.charge_limit - lim) <= 5:
+                        btn.add_css_class("active")
+                    else:
+                        btn.remove_css_class("active")
+
+            self.sw_overdrive_ov.set_active(self.config.panel_overdrive)
+            self.sw_overdrive_sys.set_active(self.config.panel_overdrive)
+
+            # Fan Curve Studio sync
+            if self.editing_fan_profile not in PROFILES:
+                self.editing_fan_profile = self.config.profile
+            for p_id, btn in self._fan_prof_btns.items():
+                if p_id == self.editing_fan_profile:
+                    btn.add_css_class("active")
+                else:
+                    btn.remove_css_class("active")
+
+            fc = self.config.fan_curves[self.editing_fan_profile]
+            self.sw_fan_custom.set_active(fc.enabled)
+            accent = PROFILE_ACCENTS.get(self.editing_fan_profile, (0.98, 0.45, 0.09))
+            self.cpu_curve_editor.set_accent(accent)
+            self.cpu_curve_editor.set_points(fc.cpu)
+            self.gpu_curve_editor.set_points(fc.gpu)
+        finally:
+            self._updating_ui = False
+
+    def _apply_telemetry_to_ui(self, t: dict[str, Any]) -> None:
+        if not t:
+            return
+        cpu_t = float(t.get("cpu_temp", 0.0))
+        cpu_rpm = int(t.get("cpu_fan_rpm", 0))
+        gpu_rpm = int(t.get("gpu_fan_rpm", 0))
+        dgpu_state = t.get("dgpu_state", "active")
+        dgpu_t = t.get("dgpu_temp")
+        igpu_t = float(t.get("igpu_temp", 0.0))
+        dgpu_w = t.get("dgpu_power_w")
+
+        cpu_accent = (
+            (0.96, 0.25, 0.37)
+            if cpu_t >= 85
+            else ((0.98, 0.45, 0.09) if cpu_t >= 72 else (0.22, 0.74, 0.97))
+        )
+        bat_pct = t.get("battery_percent", 100)
+        self.gauge_cpu_temp.update_metric(
+            cpu_t, f"{cpu_t:.1f} °C", f"Pil %{bat_pct}" if i18n.lang == "tr" else f"Bat {bat_pct}%", cpu_accent
+        )
+
+        if dgpu_state == "disabled":
+            self.gauge_gpu_temp.update_metric(
+                igpu_t,
+                f"{igpu_t:.1f} °C",
+                i18n.t("dgpu_disabled"),
+                (0.06, 0.73, 0.51),
+            )
+            eff_gpu_t = igpu_t
+        elif dgpu_state == "sleeping" or dgpu_t is None:
+            self.gauge_gpu_temp.update_metric(
+                igpu_t,
+                f"{igpu_t:.1f} °C",
+                i18n.t("dgpu_sleeping"),
+                (0.06, 0.73, 0.51),
+            )
+            eff_gpu_t = igpu_t
+        else:
+            w_sub = f"RTX • {dgpu_w:.0f} W" if dgpu_w is not None else f"RTX • {i18n.t('dgpu_active')}"
+            self.gauge_gpu_temp.update_metric(
+                float(dgpu_t),
+                f"{float(dgpu_t):.1f} °C",
+                w_sub,
+                (0.98, 0.45, 0.09) if float(dgpu_t) >= 75 else (0.06, 0.73, 0.51),
+            )
+            eff_gpu_t = float(dgpu_t)
+
+        self.gauge_cpu_fan.update_metric(
+            float(cpu_rpm), f"{cpu_rpm} {i18n.t('rpm_unit')}", "PWM1"
+        )
+        self.gauge_gpu_fan.update_metric(
+            float(gpu_rpm), f"{gpu_rpm} {i18n.t('rpm_unit')}", "PWM2"
+        )
+
+        self.cpu_curve_editor.update_live_telemetry(cpu_t, cpu_rpm)
+        self.gpu_curve_editor.update_live_telemetry(eff_gpu_t, gpu_rpm)
+
+    # ------------------------------------------------------------------
+    # Telemetry Polling Lifecycle (0% CPU when window is hidden!)
+    # ------------------------------------------------------------------
+    def _on_window_map(self, *_args: object) -> None:
+        self.refresh_full_state()
+        if self._poll_timer_id is None:
+            self._poll_timer_id = GLib.timeout_add(1600, self._on_poll_tick)
+
+    def _on_window_unmap(self, *_args: object) -> None:
+        if self._poll_timer_id is not None:
+            GLib.source_remove(self._poll_timer_id)
+            self._poll_timer_id = None
+
+    def _on_poll_tick(self) -> bool:
+        if not self.get_mapped():
+            self._poll_timer_id = None
+            return False
+        try:
+            if self.client.is_available():
+                t = self.client.request("get_telemetry")
+                self.daemon_online = True
+            else:
+                t = self.local_hw.get_telemetry()
+                self.daemon_online = False
+            self._apply_telemetry_to_ui(t)
+        except Exception:
+            pass
+        return True
+
+    # ------------------------------------------------------------------
+    # User Action Handlers
+    # ------------------------------------------------------------------
+    def _rpc_async(
+        self,
+        action: str,
+        on_done: Callable[[dict[str, Any]], None] | None = None,
+        **params: Any,
+    ) -> None:
+        if not self.client.is_available():
+            return
+
+        def worker() -> None:
+            try:
+                res = self.client.request(action, **params)
+                if on_done:
+                    GLib.idle_add(on_done, res)
+            except Exception as exc:
+                log.warning("RPC %s error: %s", action, exc)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _select_language(self, lang: str) -> None:
+        i18n.set_lang(lang)
+        self.config.language = lang
+        self._rpc_async("set_language", language=lang)
+
+    def _on_select_profile(self, profile: str) -> None:
+        if self._updating_ui:
+            return
+        self.config.profile = profile
+        self.editing_fan_profile = profile
+        self._sync_ui_from_state()
+        self._rpc_async(
+            "set_profile",
+            on_done=lambda _r: self.refresh_full_state(),
+            profile=profile,
+            show_osd=False,
+        )
+
+    def _on_select_gpu_mode(self, mode: str) -> None:
+        if self._updating_ui or mode not in GPU_MODES:
+            return
+        self.config.desired_gpu_mode = mode
+        self._sync_ui_from_state()
+
+        def after_gpu(res: dict[str, Any]) -> None:
+            self.gpu_status = res
+            self.gpu_transition_note = res.get("transition_note", "")
+            self._sync_ui_from_state()
+
+        self._rpc_async("set_gpu_mode", on_done=after_gpu, mode=mode)
+
+    def _on_set_aura(self, show_osd: bool = False, **changes: Any) -> None:
+        if self._updating_ui:
+            return
+        for k, v in changes.items():
+            setattr(self.config.aura, k, v)
+        self._sync_ui_from_state()
+        self._rpc_async("set_aura", show_osd=show_osd, **changes)
+
+    def _on_custom_color_picked(self, btn: Gtk.ColorDialogButton, _pspec: object) -> None:
+        if self._updating_ui:
+            return
+        rgba = btn.get_rgba()
+        r = max(0, min(255, int(round(rgba.red * 255))))
+        g = max(0, min(255, int(round(rgba.green * 255))))
+        b = max(0, min(255, int(round(rgba.blue * 255))))
+        if (r, g, b) != (self.config.aura.red, self.config.aura.green, self.config.aura.blue):
+            self._on_set_aura(red=r, green=g, blue=b)
+
+    def _on_kbd_sleep_toggled(self, sw: Gtk.Switch, _pspec: object) -> None:
+        if self._updating_ui:
+            return
+        self._on_set_aura(sleep=sw.get_active())
+
+    def _on_set_charge_limit(self, limit: int) -> None:
+        if self._updating_ui:
+            return
+        self.config.charge_limit = limit
+        self._sync_ui_from_state()
+        self._rpc_async("set_charge_limit", limit=limit)
+
+    def _on_overdrive_toggled(self, sw: Gtk.Switch, _pspec: object) -> None:
+        if self._updating_ui:
+            return
+        val = sw.get_active()
+        self.config.panel_overdrive = val
+        self._sync_ui_from_state()
+        self._rpc_async("set_panel_overdrive", enabled=val)
+
+    def _select_fan_edit_profile(self, prof: str) -> None:
+        self.editing_fan_profile = prof
+        self._sync_ui_from_state()
+
+    def _on_fan_custom_switch(self, sw: Gtk.Switch, _pspec: object) -> None:
+        if self._updating_ui:
+            return
+        fc = self.config.fan_curves[self.editing_fan_profile]
+        fc.enabled = sw.get_active()
+        self._on_apply_fan_curves()
+
+    def _load_fan_preset(self, preset_id: str) -> None:
+        preset = FAN_PRESETS.get(preset_id)
+        if not preset:
+            return
+        fc = self.config.fan_curves[self.editing_fan_profile]
+        fc.cpu = [list(pt) for pt in preset["cpu"]]
+        fc.gpu = [list(pt) for pt in preset["gpu"]]
+        fc.enabled = True
+        self._sync_ui_from_state()
+        self._on_apply_fan_curves()
+
+    def _on_apply_fan_curves(self, *_args: object) -> None:
+        prof = self.editing_fan_profile
+        fc = self.config.fan_curves[prof]
+        fc.enabled = self.sw_fan_custom.get_active()
+        fc.cpu = self.cpu_curve_editor.get_points()
+        fc.gpu = self.gpu_curve_editor.get_points()
+        self._sync_ui_from_state()
+        self._rpc_async(
+            "set_fan_curve",
+            profile=prof,
+            enabled=fc.enabled,
+            cpu=fc.cpu,
+            gpu=fc.gpu,
+        )
+
+    def _on_reset_fan_bios(self, *_args: object) -> None:
+        prof = self.editing_fan_profile
+        self._rpc_async(
+            "reset_fan_curve_bios",
+            on_done=lambda _r: self.refresh_full_state(),
+            profile=prof,
+        )
+
+    def _on_test_osd(self, *_args: object) -> None:
+        self.osd.show_from_event(
+            {
+                "kind": "profile",
+                "profile": self.config.profile,
+                "custom_curve": self.config.fan_curves[self.config.profile].enabled,
+            }
+        )
