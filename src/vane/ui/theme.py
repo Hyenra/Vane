@@ -248,6 +248,28 @@ button.subtle-action:hover {
     background-color: #23293a;
 }
 
+button.full-fan-btn {
+    background-color: #1a1f2c;
+    border: 1px solid rgba(239, 68, 68, 0.35);
+    border-radius: 9px;
+    padding: 4px 12px;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #fca5a5;
+    box-shadow: none;
+}
+
+button.full-fan-btn:hover {
+    background-color: rgba(239, 68, 68, 0.16);
+    border-color: rgba(239, 68, 68, 0.6);
+}
+
+button.full-fan-btn.active {
+    background-color: rgba(239, 68, 68, 0.24);
+    border-color: #ef4444;
+    color: #ffffff;
+}
+
 .info-banner {
     background-color: rgba(245, 158, 11, 0.11);
     border: 1px solid rgba(245, 158, 11, 0.38);

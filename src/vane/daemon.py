@@ -196,10 +196,12 @@ class AsusControlDaemon:
             await self._broadcast({"event": "osd", "kind": "mic_mute"})
 
     async def _watch_sysfs_changes(self) -> None:
-        """Detect kernel/EC profile & brightness changes (e.g. Fn+F5 in-kernel switch)."""
+        """Detect kernel/EC profile changes at 60ms (0.08ms in-RAM read) & brightness at 480ms."""
         loop = asyncio.get_running_loop()
+        tick = 0
         while True:
-            await asyncio.sleep(0.15)
+            await asyncio.sleep(0.06)
+            tick += 1
             if loop.time() < self._suppress_hw_watch_until:
                 continue
 
@@ -207,6 +209,8 @@ class AsusControlDaemon:
             if cur_prof != self._last_hw_profile:
                 self._last_hw_profile = cur_prof
                 self.config.profile = cur_prof
+                if self.hw.is_full_fan_speed():
+                    self.hw.set_full_fan_speed(False)
                 fc_state = self._apply_profile_fan_curve(cur_prof)
                 self._save_config()
                 await self._broadcast(
@@ -215,16 +219,18 @@ class AsusControlDaemon:
                         "kind": "profile",
                         "profile": cur_prof,
                         "custom_curve": bool(fc_state.get("enabled", False)),
+                        "full_fan": bool(fc_state.get("full_fan", False)),
                     }
                 )
 
-            cur_bright = self.hw.get_kbd_brightness()
-            if cur_bright != self._last_hw_brightness:
-                self._last_hw_brightness = cur_bright
-                self.config.aura.brightness = cur_bright
-                self._save_config()
-                # Sync open UI silently without overlapping COSMIC's native cosmic-osd
-                await self._broadcast({"event": "state_changed"})
+            if tick % 8 == 0:
+                cur_bright = self.hw.get_kbd_brightness()
+                if cur_bright != self._last_hw_brightness:
+                    self._last_hw_brightness = cur_bright
+                    self.config.aura.brightness = cur_bright
+                    self._save_config()
+                    # Sync open UI silently without overlapping COSMIC's native cosmic-osd
+                    await self._broadcast({"event": "state_changed"})
 
     # ------------------------------------------------------------------
     # Unix Domain Socket Server
@@ -337,6 +343,14 @@ class AsusControlDaemon:
             prof = params.get("profile", self.config.profile)
             if prof not in PROFILES:
                 prof = self.config.profile
+            activate_profile = bool(params.get("activate_profile", False))
+            if activate_profile and prof != self.config.profile:
+                self._suppress_hw_watch_until = loop.time() + 0.35
+                applied_p = self.hw.set_profile(prof)
+                self.config.profile = applied_p
+                self._last_hw_profile = applied_p
+                prof = applied_p
+
             fc = ProfileFanConfig.from_dict(
                 {
                     "enabled": params.get("enabled", True),
@@ -354,6 +368,28 @@ class AsusControlDaemon:
             )
             await self._broadcast({"event": "state_changed"})
             return {"profile": prof, "fan_curve": fc.to_dict(), "hardware": hw_res}
+
+        if action == "set_full_fan":
+            enable_full = bool(params.get("enabled", True))
+            if enable_full:
+                active = self.hw.set_full_fan_speed(True)
+            else:
+                self.hw.set_full_fan_speed(False)
+                self._apply_profile_fan_curve(self.config.profile)
+                active = self.hw.is_full_fan_speed()
+            if params.get("show_osd", False):
+                await self._broadcast(
+                    {
+                        "event": "osd",
+                        "kind": "profile",
+                        "profile": self.config.profile,
+                        "custom_curve": self.config.fan_curves[self.config.profile].enabled,
+                        "full_fan": active,
+                    }
+                )
+            else:
+                await self._broadcast({"event": "state_changed"})
+            return {"full_fan": active}
 
         if action == "reset_fan_curve_bios":
             prof = params.get("profile", self.config.profile)

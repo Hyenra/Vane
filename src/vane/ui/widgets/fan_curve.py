@@ -13,7 +13,7 @@ from gi.repository import Gtk
 
 from ...models import sanitize_curve
 
-TEMP_MIN = 30.0
+TEMP_MIN = 20.0
 TEMP_MAX = 100.0
 PWM_MIN = 0.0
 PWM_MAX = 100.0
@@ -123,7 +123,7 @@ class FanCurveEditor(Gtk.Box):
         py = max(0.0, min(1.0, 1.0 - (y - y0) / ph))
         temp = int(round(TEMP_MIN + tx * (TEMP_MAX - TEMP_MIN)))
         pwm = int(round(PWM_MIN + py * (PWM_MAX - PWM_MIN)))
-        return max(30, min(98, temp)), max(0, min(100, pwm))
+        return max(20, min(98, temp)), max(0, min(100, pwm))
 
     def _hit_test(self, x: float, y: float) -> int | None:
         w = self._canvas.get_width()
@@ -174,7 +174,7 @@ class FanCurveEditor(Gtk.Box):
 
         idx = self._drag_index
         # Clamp temperature so dragged point cannot cross immediate neighbors' slot boundaries
-        min_t = 30 + idx
+        min_t = 20 + idx
         max_t = 98 - (7 - idx)
         new_t = max(min_t, min(max_t, new_t))
 
@@ -237,7 +237,7 @@ class FanCurveEditor(Gtk.Box):
             cr.show_text(label)
 
         # Vertical Temperature °C gridlines
-        for temp in range(30, 101, 10):
+        for temp in range(20, 101, 10):
             gx, _ = self._pt_to_xy(temp, 0, width, height)
             cr.set_line_width(1.0)
             cr.set_source_rgba(1.0, 1.0, 1.0, 0.05)

@@ -99,24 +99,46 @@ FAN_PRESETS: dict[str, dict[str, list[tuple[int, int]]]] = {
     },
     "max_cool": {
         "cpu": [
-            (38, 25),
-            (46, 38),
-            (54, 52),
-            (62, 66),
-            (68, 78),
-            (74, 88),
-            (80, 96),
-            (85, 100),
+            (20, 30),
+            (42, 44),
+            (50, 58),
+            (58, 70),
+            (65, 82),
+            (72, 90),
+            (78, 96),
+            (84, 100),
         ],
         "gpu": [
-            (38, 28),
-            (45, 42),
-            (52, 56),
-            (59, 70),
-            (65, 82),
-            (71, 92),
-            (76, 98),
-            (82, 100),
+            (20, 32),
+            (42, 46),
+            (50, 60),
+            (58, 74),
+            (64, 84),
+            (70, 92),
+            (75, 98),
+            (80, 100),
+        ],
+    },
+    "full_blast": {
+        "cpu": [
+            (20, 100),
+            (30, 100),
+            (40, 100),
+            (50, 100),
+            (60, 100),
+            (70, 100),
+            (80, 100),
+            (90, 100),
+        ],
+        "gpu": [
+            (20, 100),
+            (30, 100),
+            (40, 100),
+            (50, 100),
+            (60, 100),
+            (70, 100),
+            (80, 100),
+            (90, 100),
         ],
     },
 }
@@ -129,18 +151,26 @@ DEFAULT_PROFILE_PRESET = {
 
 
 def sanitize_curve(points: list[list[int] | tuple[int, int]]) -> list[list[int]]:
-    """Ensure 8 monotonically non-decreasing (temp_c, speed_pct) points safe for ASUS EC."""
+    """Ensure 8 monotonically non-decreasing (temp_c, speed_pct) points safe for ASUS EC.
+
+    Temperature range is 20..98°C (matching ASUS EC factory tables where point 1 starts at 20°C).
+    """
     cleaned: list[list[int]] = []
     for idx in range(8):
         if idx < len(points) and len(points[idx]) >= 2:
             t = int(round(points[idx][0]))
             p = int(round(points[idx][1]))
         else:
-            t = 40 + idx * 7
-            p = idx * 12
-        t = max(30, min(98, t))
+            t = 25 + idx * 9
+            p = idx * 14
+        t = max(20, min(98, t))
         p = max(0, min(100, p))
         cleaned.append([t, p])
+
+    # If user set point 1 to near-max (>= 95%), anchor point 1 at 20°C so EC never
+    # interpolates down when chip temperature is currently below point 1.
+    if cleaned[0][1] >= 95:
+        cleaned[0][0] = 20
 
     # Enforce monotonic non-decreasing temperatures (at least +1°C separation where possible)
     for i in range(1, 8):
@@ -152,7 +182,7 @@ def sanitize_curve(points: list[list[int] | tuple[int, int]]) -> list[list[int]]
     # Backward pass in case top clamped at 98°C
     for i in range(6, -1, -1):
         if cleaned[i][0] >= cleaned[i + 1][0]:
-            cleaned[i][0] = max(30, cleaned[i + 1][0] - 1)
+            cleaned[i][0] = max(20, cleaned[i + 1][0] - 1)
         if cleaned[i][1] > cleaned[i + 1][1]:
             cleaned[i][1] = cleaned[i + 1][1]
 

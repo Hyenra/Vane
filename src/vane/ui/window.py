@@ -65,6 +65,7 @@ class AsusControlWindow(Adw.ApplicationWindow):
         self.config = PersistentConfig()
         self.gpu_status: dict[str, Any] = self.local_hw.get_gpu_status()
         self.gpu_transition_note: str = ""
+        self.full_fan_active: bool = False
         self.editing_fan_profile: str = "balanced"
         self._updating_ui = False
         self._swatch_css_provider = Gtk.CssProvider()
@@ -287,6 +288,12 @@ class AsusControlWindow(Adw.ApplicationWindow):
         prof_titles.append(lbl_p_eye)
         prof_titles.append(lbl_p_sub)
         prof_hdr.append(prof_titles)
+
+        self.btn_full_fan = Gtk.Button(label=i18n.t("full_fan_btn"))
+        self.btn_full_fan.add_css_class("full-fan-btn")
+        self.btn_full_fan.set_valign(Gtk.Align.CENTER)
+        self.btn_full_fan.connect("clicked", self._on_toggle_full_fan)
+        prof_hdr.append(self.btn_full_fan)
 
         fn_chip = Gtk.Label(label="Fn + F5")
         fn_chip.add_css_class("hotkey-chip")
@@ -539,6 +546,7 @@ class AsusControlWindow(Adw.ApplicationWindow):
             ("ac_balanced", "preset_ac_balanced"),
             ("ac_turbo", "preset_ac_turbo"),
             ("max_cool", "preset_max_cool"),
+            ("full_blast", "preset_full_blast"),
         ):
             p_btn = self._bind_text(Gtk.Button(), label_k, "set_label")
             p_btn.add_css_class("seg-pill")
@@ -555,12 +563,14 @@ class AsusControlWindow(Adw.ApplicationWindow):
         self.cpu_curve_editor = FanCurveEditor(
             i18n.t("fan_cpu_curve"),
             accent_rgb=(0.98, 0.45, 0.09),
+            on_changed=lambda _pts: self._on_curve_dragged(),
         )
         self._bind_text(self.cpu_curve_editor, "fan_cpu_curve", "set_title")
 
         self.gpu_curve_editor = FanCurveEditor(
             i18n.t("fan_gpu_curve"),
             accent_rgb=(0.22, 0.74, 0.97),
+            on_changed=lambda _pts: self._on_curve_dragged(),
         )
         self._bind_text(self.gpu_curve_editor, "fan_gpu_curve", "set_title")
 
@@ -837,10 +847,13 @@ class AsusControlWindow(Adw.ApplicationWindow):
                 self.daemon_online = True
                 self.device_info = data.get("device", self.device_info)
                 self.config = PersistentConfig.from_dict(data.get("config") or {})
+                self.editing_fan_profile = self.config.profile
                 self.gpu_status = data.get("gpu", self.gpu_status)
+                telem = data.get("telemetry") or {}
+                self.full_fan_active = bool(telem.get("full_fan", False))
                 i18n.set_lang(self.config.language)
                 self._sync_ui_from_state()
-                self._apply_telemetry_to_ui(data.get("telemetry") or {})
+                self._apply_telemetry_to_ui(telem)
                 return
             except Exception as exc:
                 log.warning("Daemon RPC failed, falling back to direct read-only sysfs: %s", exc)
@@ -881,7 +894,14 @@ class AsusControlWindow(Adw.ApplicationWindow):
                 )
                 self.offline_banner.set_visible(True)
 
-            # Profile cards
+            # Full-speed fan button & Profile cards
+            if self.full_fan_active:
+                self.btn_full_fan.set_label(i18n.t("full_fan_active"))
+                self.btn_full_fan.add_css_class("active")
+            else:
+                self.btn_full_fan.set_label(i18n.t("full_fan_btn"))
+                self.btn_full_fan.remove_css_class("active")
+
             for p_id, (btn, c_badge) in self._profile_cards.items():
                 for cls in ("active-quiet", "active-balanced", "active-performance"):
                     btn.remove_css_class(cls)
@@ -1038,6 +1058,10 @@ class AsusControlWindow(Adw.ApplicationWindow):
             float(gpu_rpm), f"{gpu_rpm} {i18n.t('rpm_unit')}", "PWM2"
         )
 
+        if "full_fan" in t and bool(t["full_fan"]) != self.full_fan_active:
+            self.full_fan_active = bool(t["full_fan"])
+            self._sync_ui_from_state()
+
         self.cpu_curve_editor.update_live_telemetry(cpu_t, cpu_rpm)
         self.gpu_curve_editor.update_live_telemetry(eff_gpu_t, gpu_rpm)
 
@@ -1047,7 +1071,7 @@ class AsusControlWindow(Adw.ApplicationWindow):
     def _on_window_map(self, *_args: object) -> None:
         self.refresh_full_state()
         if self._poll_timer_id is None:
-            self._poll_timer_id = GLib.timeout_add(1600, self._on_poll_tick)
+            self._poll_timer_id = GLib.timeout_add(900, self._on_poll_tick)
 
     def _on_window_unmap(self, *_args: object) -> None:
         if self._poll_timer_id is not None:
@@ -1100,15 +1124,19 @@ class AsusControlWindow(Adw.ApplicationWindow):
     def _on_select_profile(self, profile: str) -> None:
         if self._updating_ui:
             return
+        self.full_fan_active = False
         self.config.profile = profile
         self.editing_fan_profile = profile
         self._sync_ui_from_state()
-        self._rpc_async(
-            "set_profile",
-            on_done=lambda _r: self.refresh_full_state(),
-            profile=profile,
-            show_osd=False,
-        )
+        self._rpc_async("set_profile", profile=profile, show_osd=False)
+
+    def _on_toggle_full_fan(self, *_args: object) -> None:
+        if self._updating_ui:
+            return
+        target = not self.full_fan_active
+        self.full_fan_active = target
+        self._sync_ui_from_state()
+        self._rpc_async("set_full_fan", enabled=target, show_osd=False)
 
     def _on_select_gpu_mode(self, mode: str) -> None:
         if self._updating_ui or mode not in GPU_MODES:
@@ -1170,7 +1198,9 @@ class AsusControlWindow(Adw.ApplicationWindow):
             return
         fc = self.config.fan_curves[self.editing_fan_profile]
         fc.enabled = sw.get_active()
-        self._on_apply_fan_curves()
+        if not fc.enabled:
+            self.full_fan_active = False
+        self._commit_fan_curves(activate_profile=True)
 
     def _load_fan_preset(self, preset_id: str) -> None:
         preset = FAN_PRESETS.get(preset_id)
@@ -1180,25 +1210,55 @@ class AsusControlWindow(Adw.ApplicationWindow):
         fc.cpu = [list(pt) for pt in preset["cpu"]]
         fc.gpu = [list(pt) for pt in preset["gpu"]]
         fc.enabled = True
+        self.full_fan_active = preset_id == "full_blast"
         self._sync_ui_from_state()
-        self._on_apply_fan_curves()
+        self._commit_fan_curves(activate_profile=True)
+
+    def _on_curve_dragged(self) -> None:
+        """Auto-enable custom fan curve and apply immediately on drag release."""
+        if self._updating_ui:
+            return
+        prof = self.editing_fan_profile
+        fc = self.config.fan_curves[prof]
+        fc.enabled = True
+        fc.cpu = self.cpu_curve_editor.get_points()
+        fc.gpu = self.gpu_curve_editor.get_points()
+        self.full_fan_active = (
+            all(p >= 98 for _, p in fc.cpu) and all(p >= 98 for _, p in fc.gpu)
+        )
+        self._sync_ui_from_state()
+        self._commit_fan_curves(activate_profile=True)
 
     def _on_apply_fan_curves(self, *_args: object) -> None:
         prof = self.editing_fan_profile
         fc = self.config.fan_curves[prof]
-        fc.enabled = self.sw_fan_custom.get_active()
+        # Clicking 'Apply Curve' explicitly always enables the drawn curve
+        fc.enabled = True
         fc.cpu = self.cpu_curve_editor.get_points()
         fc.gpu = self.gpu_curve_editor.get_points()
+        self.full_fan_active = (
+            all(p >= 98 for _, p in fc.cpu) and all(p >= 98 for _, p in fc.gpu)
+        )
         self._sync_ui_from_state()
+        self._commit_fan_curves(activate_profile=True)
+
+    def _commit_fan_curves(self, activate_profile: bool = True) -> None:
+        prof = self.editing_fan_profile
+        fc = self.config.fan_curves[prof]
+        if activate_profile:
+            self.config.profile = prof
+            self._sync_ui_from_state()
         self._rpc_async(
             "set_fan_curve",
             profile=prof,
             enabled=fc.enabled,
             cpu=fc.cpu,
             gpu=fc.gpu,
+            activate_profile=activate_profile,
         )
 
     def _on_reset_fan_bios(self, *_args: object) -> None:
+        self.full_fan_active = False
         prof = self.editing_fan_profile
         self._rpc_async(
             "reset_fan_curve_bios",

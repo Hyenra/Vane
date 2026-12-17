@@ -11,6 +11,7 @@ from __future__ import annotations
 import glob
 import os
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -60,6 +61,12 @@ class AsusHardware:
         )
         self.nvidia_pci_dir = self._find_nvidia_pci()
         self._nv_cache: tuple[float, float | None, float | None] = (0.0, None, None)
+        self._nv_inflight = False
+        self._cpu_full_override = (
+            self.hwmon_asus is not None
+            and _read_int(self.hwmon_asus / "pwm1_enable", 2) == 0
+        )
+        self._gpu_full_override = False
 
     # ------------------------------------------------------------------
     # Discovery helpers
@@ -175,6 +182,8 @@ class AsusHardware:
     def set_profile(self, profile: str) -> str:
         if profile not in PROFILES:
             raise ValueError(f"Unsupported profile: {profile}")
+        if self.is_full_fan_speed():
+            self.set_full_fan_speed(False)
         if self.platform_profile_dir and (self.platform_profile_dir / "profile").exists():
             choices = _read_str(self.platform_profile_dir / "choices").split()
             target = profile
@@ -189,11 +198,67 @@ class AsusHardware:
         return self.get_profile()
 
     # ------------------------------------------------------------------
+    # Direct EC Full-Speed Fan Override (`hwmon` `asus` pwmX_enable = 0)
+    # ------------------------------------------------------------------
+    def is_full_fan_speed(self) -> bool:
+        if not self.hwmon_asus:
+            return False
+        hw_cpu_full = _read_int(self.hwmon_asus / "pwm1_enable", 2) == 0
+        return bool(self._cpu_full_override or self._gpu_full_override or hw_cpu_full)
+
+    def _set_fan_override_channels(self, cpu_full: bool, gpu_full: bool) -> None:
+        if not self.hwmon_asus:
+            return
+        p1 = self.hwmon_asus / "pwm1_enable"
+        p2 = self.hwmon_asus / "pwm2_enable"
+
+        if cpu_full:
+            if p1.exists():
+                try:
+                    _write_str(p1, "0")
+                    self._cpu_full_override = True
+                except OSError:
+                    pass
+        elif self._cpu_full_override or (p1.exists() and _read_int(p1, 2) == 0):
+            if p1.exists():
+                try:
+                    _write_str(p1, "2")
+                except OSError:
+                    pass
+            self._cpu_full_override = False
+
+        if gpu_full:
+            if p2.exists():
+                try:
+                    _write_str(p2, "0")
+                    self._gpu_full_override = True
+                except OSError:
+                    pass
+        elif self._gpu_full_override:
+            if p2.exists():
+                try:
+                    _write_str(p2, "2")
+                except OSError:
+                    pass
+            self._gpu_full_override = False
+
+    def set_full_fan_speed(self, enabled: bool) -> bool:
+        """Engage/disengage direct ASUS WMI EC full-speed fan override (bypasses hysteresis)."""
+        self._set_fan_override_channels(enabled, enabled)
+        return self.is_full_fan_speed()
+
+    # ------------------------------------------------------------------
     # 8-Point Hardware Fan Curves (`asus_custom_fan_curve`)
     # ------------------------------------------------------------------
     def read_hardware_fan_curves(self) -> dict[str, Any]:
         if not self.hwmon_curve:
-            return {"supported": False, "enabled": False, "cpu": [], "gpu": []}
+            return {
+                "supported": False,
+                "enabled": False,
+                "full_fan": self.is_full_fan_speed(),
+                "cpu": [],
+                "gpu": [],
+            }
 
         pwm1_en = _read_int(self.hwmon_curve / "pwm1_enable", 2)
         pwm2_en = _read_int(self.hwmon_curve / "pwm2_enable", 2)
@@ -201,17 +266,19 @@ class AsusHardware:
         gpu_pts: list[list[int]] = []
 
         for i in range(1, 9):
-            t1 = _read_int(self.hwmon_curve / f"pwm1_auto_point{i}_temp", 40 + i * 6)
+            t1 = _read_int(self.hwmon_curve / f"pwm1_auto_point{i}_temp", 20 + i * 9)
             p1 = _read_int(self.hwmon_curve / f"pwm1_auto_point{i}_pwm", 0)
             cpu_pts.append([t1, max(0, min(100, int(round(p1 * 100.0 / 255.0))))])
 
-            t2 = _read_int(self.hwmon_curve / f"pwm2_auto_point{i}_temp", 40 + i * 6)
+            t2 = _read_int(self.hwmon_curve / f"pwm2_auto_point{i}_temp", 20 + i * 9)
             p2 = _read_int(self.hwmon_curve / f"pwm2_auto_point{i}_pwm", 0)
             gpu_pts.append([t2, max(0, min(100, int(round(p2 * 100.0 / 255.0))))])
 
+        full_now = self.is_full_fan_speed()
         return {
             "supported": True,
-            "enabled": (pwm1_en == 1 or pwm2_en == 1),
+            "enabled": bool(pwm1_en == 1 or pwm2_en == 1 or full_now),
+            "full_fan": full_now,
             "cpu": sanitize_curve(cpu_pts),
             "gpu": sanitize_curve(gpu_pts),
         }
@@ -226,12 +293,26 @@ class AsusHardware:
             return {"supported": False, "enabled": False, "cpu": [], "gpu": []}
 
         if not enabled:
+            self._set_fan_override_channels(False, False)
             _write_str(self.hwmon_curve / "pwm1_enable", "2")
             _write_str(self.hwmon_curve / "pwm2_enable", "2")
             return self.read_hardware_fan_curves()
 
         cpu_clean = sanitize_curve(cpu_points)
         gpu_clean = sanitize_curve(gpu_points)
+        cpu_maxed = all(pct >= 98 for _, pct in cpu_clean)
+        gpu_maxed = all(pct >= 98 for _, pct in gpu_clean)
+
+        # IMPORTANT: Restore any previously active hwmon_asus full-speed override BEFORE
+        # writing hwmon_curve/pwmX_enable = 1, because kernel pwm1_enable_store clears
+        # custom_fan_curves[*].enabled when touched.
+        if not cpu_maxed and (
+            self._cpu_full_override
+            or (self.hwmon_asus and _read_int(self.hwmon_asus / "pwm1_enable", 2) == 0)
+        ):
+            self._set_fan_override_channels(False, self._gpu_full_override and gpu_maxed)
+        if not gpu_maxed and self._gpu_full_override:
+            self._set_fan_override_channels(self._cpu_full_override and cpu_maxed, False)
 
         for idx in range(8):
             pt_num = idx + 1
@@ -245,17 +326,32 @@ class AsusHardware:
             _write_str(self.hwmon_curve / f"pwm2_auto_point{pt_num}_temp", str(g_temp))
             _write_str(self.hwmon_curve / f"pwm2_auto_point{pt_num}_pwm", str(g_pwm))
 
-        _write_str(self.hwmon_curve / "pwm1_enable", "1")
-        _write_str(self.hwmon_curve / "pwm2_enable", "1")
+        if not cpu_maxed:
+            _write_str(self.hwmon_curve / "pwm1_enable", "1")
+        if not gpu_maxed:
+            _write_str(self.hwmon_curve / "pwm2_enable", "1")
+
+        # If user maxed out the curve (>= 98%), directly engage ASUS WMI EC full-speed
+        # override so fans accelerate immediately without EC thermal hysteresis lag.
+        if cpu_maxed or gpu_maxed:
+            self._set_fan_override_channels(cpu_maxed, gpu_maxed)
+            # Re-enable non-maxed channel if only one fan was set to 100%
+            if not cpu_maxed:
+                _write_str(self.hwmon_curve / "pwm1_enable", "1")
+            if not gpu_maxed:
+                _write_str(self.hwmon_curve / "pwm2_enable", "1")
+
         return {
             "supported": True,
             "enabled": True,
+            "full_fan": bool(cpu_maxed and gpu_maxed),
             "cpu": cpu_clean,
             "gpu": gpu_clean,
         }
 
     def reset_fan_curves_to_bios(self) -> dict[str, Any]:
         """Ask kernel `asus-wmi` (`pwmX_enable = 3`) to reload factory EC points."""
+        self._set_fan_override_channels(False, False)
         if not self.hwmon_curve:
             return {"supported": False, "enabled": False, "cpu": [], "gpu": []}
         _write_str(self.hwmon_curve / "pwm1_enable", "3")
@@ -308,7 +404,8 @@ class AsusHardware:
         else:
             current_mode = "hybrid"
 
-        self.nvidia_pci_dir = self._find_nvidia_pci()
+        if self.nvidia_pci_dir is None or not self.nvidia_pci_dir.exists():
+            self.nvidia_pci_dir = self._find_nvidia_pci()
         if dgpu_dis == 1 or self.nvidia_pci_dir is None:
             power_state = "disabled"
         else:
@@ -433,15 +530,21 @@ class AsusHardware:
             cpu_rpm = _read_int(self.hwmon_asus / "fan1_input", 0)
             gpu_rpm = _read_int(self.hwmon_asus / "fan2_input", 0)
 
-        gpu_info = self.get_gpu_status()
+        if self.nvidia_pci_dir is None or not self.nvidia_pci_dir.exists():
+            power_state = "disabled"
+        else:
+            rt = _read_str(self.nvidia_pci_dir / "power" / "runtime_status", "")
+            ps = _read_str(self.nvidia_pci_dir / "power_state", "")
+            power_state = "sleeping" if (rt == "suspended" or ps == "D3cold") else "active"
+
         dgpu_temp: float | None = None
         dgpu_power: float | None = None
 
-        if gpu_info["power_state"] == "active":
+        if power_state == "active":
             now = time.monotonic()
-            if now - self._nv_cache[0] >= 2.0:
-                t_val, p_val = self._query_nvidia_smi()
-                self._nv_cache = (now, t_val, p_val)
+            if now - self._nv_cache[0] >= 2.5 and not self._nv_inflight:
+                self._nv_inflight = True
+                threading.Thread(target=self._refresh_nv_cache_bg, daemon=True).start()
             dgpu_temp, dgpu_power = self._nv_cache[1], self._nv_cache[2]
 
         bat_pct = _read_int(self.battery_dir / "capacity", 100) if self.battery_dir else 100
@@ -455,14 +558,21 @@ class AsusHardware:
             "dgpu_temp": dgpu_temp,
             "effective_gpu_temp": dgpu_temp if dgpu_temp is not None else igpu_temp,
             "dgpu_power_w": dgpu_power,
-            "dgpu_state": gpu_info["power_state"],
+            "dgpu_state": power_state,
             "cpu_fan_rpm": cpu_rpm,
             "gpu_fan_rpm": gpu_rpm,
+            "full_fan": self.is_full_fan_speed(),
             "battery_percent": bat_pct,
             "battery_status": bat_status,
             "profile": self.get_profile(),
-            "kbd_brightness": self.get_kbd_brightness(),
         }
+
+    def _refresh_nv_cache_bg(self) -> None:
+        try:
+            t_val, p_val = self._query_nvidia_smi()
+            self._nv_cache = (time.monotonic(), t_val, p_val)
+        finally:
+            self._nv_inflight = False
 
     @staticmethod
     def _query_nvidia_smi() -> tuple[float | None, float | None]:

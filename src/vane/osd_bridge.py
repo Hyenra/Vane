@@ -92,6 +92,15 @@ class OsdBridge:
     def show_from_event(self, ev: dict[str, Any]) -> None:
         kind = ev.get("kind", "")
         if kind == "profile":
+            if ev.get("full_fan"):
+                self.show(
+                    "fan_turbo",
+                    "#EF4444",
+                    i18n.t("osd_profile_title").upper(),
+                    i18n.t("osd_full_fan"),
+                    -1,
+                )
+                return
             prof = ev.get("profile", "balanced")
             icon, color, key = PROFILE_STYLE.get(prof, PROFILE_STYLE["balanced"])
             label = i18n.t(key)
