@@ -9,6 +9,7 @@ import {
   Gpu,
   Keyboard,
   Leaf,
+  Loader2,
   Monitor,
   RotateCw,
   Sliders,
@@ -22,7 +23,7 @@ interface DashboardTabProps {
   data: SystemBootstrap;
   t: (key: string, vars?: Record<string, string | number>) => string;
   onSelectProfile: (profile: ProfileId) => void;
-  onSelectGpuMode: (mode: GpuModeId) => void;
+  onSelectGpuMode: (mode: GpuModeId) => Promise<void> | void;
   onToggleOverdrive: (enabled: boolean) => void;
   onToggleCpuBoost: (enabled: boolean) => void;
   onToggleBootSound: (enabled: boolean) => void;
@@ -33,7 +34,7 @@ interface DashboardTabProps {
   onOpenManual: (focus?: "cpu" | "gpu") => void;
   onOpenAura: () => void;
   onRebootSystem: () => void;
-  onCancelPendingGpu: () => void;
+  onCancelPendingGpu: () => Promise<void> | void;
 }
 
 const QUICK_SWATCHES: [number, number, number][] = [
@@ -95,6 +96,27 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   const [sliderBat, setSliderBat] = useState<number>(batteryLimit ?? 80);
   const [rebootMinimized, setRebootMinimized] = useState(false);
   const [confirmReboot, setConfirmReboot] = useState(false);
+  const [gpuBusy, setGpuBusy] = useState<GpuModeId | "cancel" | null>(null);
+
+  const triggerGpuMode = async (mode: GpuModeId) => {
+    if (gpuBusy !== null) return;
+    setGpuBusy(mode);
+    try {
+      await onSelectGpuMode(mode);
+    } finally {
+      setGpuBusy(null);
+    }
+  };
+
+  const triggerCancelPendingGpu = async () => {
+    if (gpuBusy !== null) return;
+    setGpuBusy("cancel");
+    try {
+      await onCancelPendingGpu();
+    } finally {
+      setGpuBusy(null);
+    }
+  };
 
   useEffect(() => {
     if (batteryLimit !== null) setSliderBat(batteryLimit);
@@ -113,13 +135,27 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   const fanPct = Math.min(100, (maxFanRpm / 6000) * 100);
   const batPct = telemetry.batteryPercent ?? 0;
 
-  const gpuDisplayLabel =
-    telemetry.gpuSource === "dgpu" && data.device.dgpuShortName
-      ? data.device.dgpuShortName
-      : data.device.igpuShortName || t("gauge.gpu");
+  const cleanGpuShort = (name: string) =>
+    name.replace(/\s*\((iGPU|dGPU)\)\s*/gi, "").trim();
 
-  const gpuSubLabel =
-    telemetry.gpuSource === "sleeping"
+  const igpuShort = data.device.igpuShortName ? cleanGpuShort(data.device.igpuShortName) : "";
+  const dgpuShort = data.device.dgpuShortName ? cleanGpuShort(data.device.dgpuShortName) : "";
+  const hasDualGpu = Boolean(igpuShort && dgpuShort && gpu.currentMode !== "ultimate");
+
+  const gpuDisplayLabel =
+    telemetry.gpuSource === "dgpu" && dgpuShort
+      ? dgpuShort
+      : igpuShort || dgpuShort || t("gauge.gpu");
+
+  const gpuSubLabel = hasDualGpu
+    ? telemetry.gpuSource === "dgpu"
+      ? `${dgpuShort} (${t("gpu.badgeActive")}) · ${igpuShort}`
+      : `${igpuShort} (${t("gpu.badgeActive")}) · ${dgpuShort} (${
+          telemetry.gpuSource === "disabled"
+            ? t("telemetry.stateOff")
+            : t("telemetry.stateSleep")
+        })`
+    : telemetry.gpuSource === "sleeping"
       ? t("telemetry.dgpuSleeping")
       : telemetry.gpuSource === "disabled"
         ? t("telemetry.dgpuDisabled")
@@ -268,12 +304,17 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
               {gpuModes.map((m) => {
                 const isCurrent = gpu.currentMode === m;
                 const isPending = gpu.pendingReboot && gpu.pendingMode === m;
+                const isLoading = gpuBusy === m;
+                const isDisabled = gpuBusy !== null;
                 return (
                   <button
                     key={m}
                     type="button"
-                    onClick={() => onSelectGpuMode(m)}
-                    className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl px-2 py-2.5 text-[12px] font-medium transition-colors"
+                    disabled={isDisabled}
+                    onClick={() => triggerGpuMode(m)}
+                    className={`flex flex-col items-center justify-center gap-1 rounded-xl px-2 py-2.5 text-[12px] font-medium transition-colors ${
+                      isDisabled ? "cursor-wait opacity-75" : "cursor-pointer"
+                    }`}
                     style={{
                       backgroundColor: isCurrent
                         ? "var(--accent)"
@@ -292,7 +333,10 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                           : "1px solid var(--border-subtle)",
                     }}
                   >
-                    <span className="font-semibold">{t(`gpu.${m}`)}</span>
+                    <span className="flex items-center gap-1 font-semibold">
+                      {isLoading && <Loader2 size={12} className="animate-spin" />}
+                      <span>{t(`gpu.${m}`)}</span>
+                    </span>
                     {isCurrent && (
                       <span className="text-[9.5px] font-medium opacity-85">
                         {t("gpu.badgeActive")}
@@ -378,15 +422,19 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                         <>
                           <button
                             type="button"
-                            onClick={onCancelPendingGpu}
-                            className="cursor-pointer rounded-lg px-2.5 py-1 text-[11px] font-medium"
+                            disabled={gpuBusy !== null}
+                            onClick={triggerCancelPendingGpu}
+                            className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium ${
+                              gpuBusy !== null ? "cursor-wait opacity-70" : "cursor-pointer"
+                            }`}
                             style={{
                               backgroundColor: "var(--bg-surface)",
                               color: "var(--text-primary)",
                               border: "1px solid var(--border-subtle)",
                             }}
                           >
-                            {t("gpu.cancelPending")}
+                            {gpuBusy === "cancel" && <Loader2 size={11} className="animate-spin" />}
+                            <span>{t("gpu.cancelPending")}</span>
                           </button>
                           <button
                             type="button"

@@ -386,7 +386,7 @@ export const FanCurvesTab: React.FC<FanCurvesTabProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-5 gap-4">
+          <div className="grid grid-cols-1 gap-x-6 gap-y-4 md:grid-cols-2 lg:grid-cols-3">
             {powerLimits.pl1Spl && (
               <div className="flex flex-col gap-1.5">
                 <div className="flex items-center justify-between text-[11px]">

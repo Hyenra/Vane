@@ -12,6 +12,7 @@ import {
   PlugZap,
   Settings,
   ShieldAlert,
+  X,
 } from "lucide-react";
 import { AuraTab } from "./components/AuraTab";
 import { DashboardTab } from "./components/DashboardTab";
@@ -147,15 +148,6 @@ export const App: React.FC = () => {
 
   const t = useMemo(() => createTranslator(locale), [locale]);
 
-  useEffect(() => {
-    const p = listen<boolean>("gpu-busy-on-battery", () => {
-      setStatus({ text: t("gpu.errBusy"), kind: "error" });
-    });
-    return () => {
-      p.then((fn) => fn()).catch(() => {});
-    };
-  }, [t]);
-
   const resolvedTheme = useMemo(() => {
     const pref = data?.config.theme ?? "tuf";
     if (pref === "auto") return sysPrefersLight ? "daylight" : "tuf";
@@ -171,11 +163,31 @@ export const App: React.FC = () => {
     if (statusTimerRef.current !== null) {
       window.clearTimeout(statusTimerRef.current);
     }
-    statusTimerRef.current = window.setTimeout(() => {
-      setStatus({ text: "", kind: "idle" });
-      statusTimerRef.current = null;
-    }, 4500);
+    statusTimerRef.current = window.setTimeout(
+      () => {
+        setStatus({ text: "", kind: "idle" });
+        statusTimerRef.current = null;
+      },
+      kind === "error" ? 8000 : 4500
+    );
   }, []);
+
+  const clearStatus = useCallback(() => {
+    if (statusTimerRef.current !== null) {
+      window.clearTimeout(statusTimerRef.current);
+      statusTimerRef.current = null;
+    }
+    setStatus({ text: "", kind: "idle" });
+  }, []);
+
+  useEffect(() => {
+    const p = listen<boolean>("gpu-busy-on-battery", () => {
+      notify(t("gpu.errBusy"), "error");
+    });
+    return () => {
+      p.then((fn) => fn()).catch(() => {});
+    };
+  }, [t, notify]);
 
   const handleSelectProfile = async (profile: ProfileId) => {
     try {
@@ -194,6 +206,10 @@ export const App: React.FC = () => {
       notify(t("gpu.applied", { mode: t(`gpu.${mode}`) }));
     } catch (err) {
       notifyError(err);
+      // Re-sync GPU state from daemon so UI never drifts out of sync after an error
+      invoke<SystemBootstrap>("get_system_bootstrap")
+        .then((fresh) => setData((prev) => (prev ? { ...prev, gpu: fresh.gpu } : fresh)))
+        .catch(() => {});
     }
   };
 
@@ -203,7 +219,10 @@ export const App: React.FC = () => {
       setData((prev) => (prev ? { ...prev, gpu } : prev));
       notify(t("gpu.pendingCancelled"));
     } catch (err) {
-      notify(String(err), "error");
+      notifyError(err);
+      invoke<SystemBootstrap>("get_system_bootstrap")
+        .then((fresh) => setData((prev) => (prev ? { ...prev, gpu: fresh.gpu } : fresh)))
+        .catch(() => {});
     }
   };
 
@@ -415,16 +434,16 @@ export const App: React.FC = () => {
     (err: unknown) => {
       const raw = String(err);
       if (raw.includes("ERR_DAEMON_OFFLINE")) {
-        setStatus({ text: t("daemon.offline"), kind: "error" });
+        notify(t("daemon.offline"), "error");
       } else if (raw.includes("ERR_GPU_BUSY")) {
-        setStatus({ text: t("gpu.errBusy"), kind: "error" });
+        notify(t("gpu.errBusy"), "error");
       } else if (raw.includes("ERR_GPU_PENDING_MUX")) {
-        setStatus({ text: t("gpu.errPendingMux"), kind: "error" });
+        notify(t("gpu.errPendingMux"), "error");
       } else {
-        setStatus({ text: raw, kind: "error" });
+        notify(raw, "error");
       }
     },
-    [t]
+    [t, notify]
   );
 
   const handleReconnectDaemon = async () => {
@@ -621,20 +640,6 @@ export const App: React.FC = () => {
                 </span>
               )}
             </div>
-
-            {/* Quick TR / EN Toggle */}
-            <button
-              type="button"
-              onClick={() => handleUpdateConfig({ language: locale === "tr" ? "en" : "tr" })}
-              className="font-mono-num cursor-pointer rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors hover:opacity-85"
-              style={{
-                backgroundColor: "var(--bg-surface)",
-                color: "var(--text-primary)",
-                border: "1px solid var(--border-subtle)",
-              }}
-            >
-              {locale.toUpperCase()}
-            </button>
           </div>
         </header>
 
@@ -767,6 +772,16 @@ export const App: React.FC = () => {
             {status.kind === "ok" && <Check size={13} strokeWidth={2.3} />}
             {status.kind === "error" && <ShieldAlert size={13} strokeWidth={2.2} />}
             <span className="truncate">{status.text || t("app.ready")}</span>
+            {status.kind === "error" && (
+              <button
+                type="button"
+                onClick={clearStatus}
+                className="ml-1 flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded opacity-75 hover:opacity-100"
+                aria-label="Dismiss"
+              >
+                <X size={11} />
+              </button>
+            )}
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <span

@@ -20,6 +20,8 @@
   "telemetry.dgpuDisabled": "Eco (iGPU)",
   "telemetry.dgpuActive": "Discrete GPU",
   "telemetry.igpu": "Integrated GPU",
+  "telemetry.stateSleep": "Sleep",
+  "telemetry.stateOff": "Off",
 
   "profile.title": "Operating Modes",
   "profile.quiet": "Silent",

@@ -80,18 +80,20 @@ export const CircularGauge: React.FC<CircularGaugeProps> = ({
             strokeDasharray={`${arcLen} ${circumference}`}
             transform={`rotate(135 ${cx} ${cy})`}
           />
-          <circle
-            cx={cx}
-            cy={cy}
-            r={r}
-            fill="none"
-            stroke={strokeColor}
-            strokeWidth={7}
-            strokeLinecap="round"
-            strokeDasharray={`${filledLen} ${circumference}`}
-            transform={`rotate(135 ${cx} ${cy})`}
-            style={{ transition: "stroke-dasharray 240ms ease" }}
-          />
+          {clamped > 0.5 && (
+            <circle
+              cx={cx}
+              cy={cy}
+              r={r}
+              fill="none"
+              stroke={strokeColor}
+              strokeWidth={7}
+              strokeLinecap="round"
+              strokeDasharray={`${filledLen} ${circumference}`}
+              transform={`rotate(135 ${cx} ${cy})`}
+              style={{ transition: "stroke-dasharray 240ms ease" }}
+            />
+          )}
         </svg>
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
           <span className="font-mono-num text-[17px] font-bold leading-none">{valueText}</span>
@@ -103,7 +105,11 @@ export const CircularGauge: React.FC<CircularGaugeProps> = ({
           {icon}
           <span className="truncate">{label}</span>
         </div>
-        <div className="font-mono-num mt-1.5 truncate text-[12px]" style={{ color: "var(--text-muted)" }}>
+        <div
+          className="font-mono-num mt-1.5 line-clamp-2 text-[11px] leading-snug"
+          style={{ color: "var(--text-muted)" }}
+          title={subText}
+        >
           {subText}
         </div>
       </div>

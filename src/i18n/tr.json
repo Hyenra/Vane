@@ -20,6 +20,8 @@
   "telemetry.dgpuDisabled": "Eco (iGPU)",
   "telemetry.dgpuActive": "Harici GPU",
   "telemetry.igpu": "Dahili GPU",
+  "telemetry.stateSleep": "Uyku",
+  "telemetry.stateOff": "Kapalı",
 
   "profile.title": "Çalışma Modları",
   "profile.quiet": "Sessiz",
@@ -47,7 +49,7 @@
   "gpu.rebootNow": "Şimdi Yeniden Başlat",
   "gpu.cancelPending": "Değişikliği İptal Et",
   "gpu.pendingCancelled": "Bekleyen GPU değişikliği iptal edildi",
-  "gpu.errBusy": "Harici GPU (RTX 4050) şu an bir uygulama tarafından kullanıldığı için Eco moda geçilemiyor. GPU kullanan uygulamaları kapatıp tekrar deneyin.",
+  "gpu.errBusy": "Harici GPU şu an bir uygulama tarafından kullanıldığı için Eco moda geçilemiyor. GPU kullanan uygulamaları kapatıp tekrar deneyin.",
   "gpu.errPendingMux": "Önce bekleyen MUX değişikliğini iptal edin veya bilgisayarı yeniden başlatın.",
   "gpu.rebootLater": "Sonra",
   "gpu.rebootConfirm": "Kaydedilmemiş işlerin kapanacak, emin misin?",

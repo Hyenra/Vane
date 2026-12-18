@@ -218,7 +218,189 @@ fn read_cpu_details() -> (String, String, u32, u32, u32, u32) {
     (full_name, short, cores, threads.max(1), avg_mhz, max_mhz)
 }
 
+fn strip_ansi(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for ch in chars.by_ref() {
+                if ch.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn is_resolution_token(tok: &str) -> bool {
+    if let Some((w, h)) = tok.split_once('x') {
+        !w.is_empty()
+            && !h.is_empty()
+            && w.chars().all(|c| c.is_ascii_digit())
+            && h.chars().all(|c| c.is_ascii_digit())
+    } else {
+        false
+    }
+}
+
+fn format_mode(res: &str, hz: f32) -> Option<String> {
+    let rounded = hz.round() as u32;
+    if (24..=540).contains(&rounded) {
+        Some(format!("{res} @ {rounded}Hz"))
+    } else {
+        None
+    }
+}
+
+fn parse_res_and_hz_line(raw_line: &str) -> Option<String> {
+    let line = strip_ansi(raw_line);
+    let toks: Vec<&str> = line.split_whitespace().collect();
+
+    // Case A: joined "1920x1080@144.063" / "1:1920x1080@144*!" (hyprctl / kscreen-doctor)
+    for tok in &toks {
+        if let Some((res_part, hz_part)) = tok.split_once('@') {
+            let res_after_colon = res_part.rsplit_once(':').map(|(_, r)| r).unwrap_or(res_part);
+            let res = res_after_colon.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+            if is_resolution_token(res) {
+                let hz_clean: String = hz_part
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit() || *c == '.')
+                    .collect();
+                if let Ok(hz) = hz_clean.parse::<f32>() {
+                    if let Some(m) = format_mode(res, hz) {
+                        return Some(m);
+                    }
+                }
+            }
+        }
+    }
+
+    // Find standalone resolution token (e.g. "1920x1080" or "1920x1080,")
+    let res = toks
+        .iter()
+        .map(|t| t.trim_matches(|c: char| !c.is_ascii_alphanumeric()))
+        .find(|t| is_resolution_token(t))?;
+
+    // Case B: "<hz> Hz" or "<hz>Hz" (cosmic-randr / wlr-randr)
+    for (i, tok) in toks.iter().enumerate() {
+        let low = tok.to_ascii_lowercase();
+        if low == "hz" || low == "hz," {
+            if i > 0 {
+                let prev = toks[i - 1].trim_matches(|c: char| !c.is_ascii_digit() && c != '.');
+                if let Ok(hz) = prev.parse::<f32>() {
+                    if let Some(m) = format_mode(res, hz) {
+                        return Some(m);
+                    }
+                }
+            }
+        } else if low.ends_with("hz") || low.ends_with("hz,") {
+            let num = low.trim_end_matches(',').trim_end_matches("hz");
+            if let Ok(hz) = num.parse::<f32>() {
+                if let Some(m) = format_mode(res, hz) {
+                    return Some(m);
+                }
+            }
+        }
+    }
+
+    // Case C: xrandr "--current" active rate marked with '*' (e.g. "144.06*+")
+    for tok in &toks {
+        if tok.contains('*') {
+            let num: String = tok
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .collect();
+            if let Ok(hz) = num.parse::<f32>() {
+                if let Some(m) = format_mode(res, hz) {
+                    return Some(m);
+                }
+            }
+        }
+    }
+
+    None
+}
+
 fn read_display_resolution() -> Option<String> {
+    // 1. cosmic-randr list (COSMIC Wayland): "1920x1080 @ 144.063 Hz (current) (preferred)"
+    if let Ok(out) = Command::new("cosmic-randr").arg("list").output() {
+        if out.status.success() {
+            let txt = String::from_utf8_lossy(&out.stdout);
+            for line in txt.lines() {
+                if line.contains("(current)") {
+                    if let Some(mode) = parse_res_and_hz_line(line) {
+                        return Some(mode);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. wlr-randr (wlroots Wayland): "1920x1080 px, 144.063004 Hz (preferred, current)"
+    if let Ok(out) = Command::new("wlr-randr").output() {
+        if out.status.success() {
+            let txt = String::from_utf8_lossy(&out.stdout);
+            for line in txt.lines() {
+                if line.contains("current") {
+                    if let Some(mode) = parse_res_and_hz_line(line) {
+                        return Some(mode);
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. kscreen-doctor -o (KDE Plasma Wayland): active mode token contains '*'
+    if let Ok(out) = Command::new("kscreen-doctor").arg("-o").output() {
+        if out.status.success() {
+            let txt = String::from_utf8_lossy(&out.stdout);
+            for line in txt.lines() {
+                if line.contains('*') && line.contains('@') {
+                    for tok in strip_ansi(line).split_whitespace() {
+                        if tok.contains('*') && tok.contains('@') {
+                            if let Some(mode) = parse_res_and_hz_line(tok) {
+                                return Some(mode);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. hyprctl monitors (Hyprland): "1920x1080@144.06300 at 0x0"
+    if let Ok(out) = Command::new("hyprctl").arg("monitors").output() {
+        if out.status.success() {
+            let txt = String::from_utf8_lossy(&out.stdout);
+            for line in txt.lines() {
+                if line.contains('@') && line.contains(" at ") {
+                    if let Some(mode) = parse_res_and_hz_line(line) {
+                        return Some(mode);
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. xrandr --current (X11 / XWayland): active mode marked with '*'
+    if let Ok(out) = Command::new("xrandr").arg("--current").output() {
+        if out.status.success() {
+            let txt = String::from_utf8_lossy(&out.stdout);
+            for line in txt.lines() {
+                if line.contains('*') {
+                    if let Some(mode) = parse_res_and_hz_line(line) {
+                        return Some(mode);
+                    }
+                }
+            }
+        }
+    }
+
+    // 6. Fallback: active connected DRM connector resolution only (never fabricate a wrong Hz)
     let entries = fs::read_dir("/sys/class/drm").ok()?;
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
@@ -226,14 +408,15 @@ fn read_display_resolution() -> Option<String> {
             continue;
         }
         let p = entry.path();
-        if read_trimmed(&p.join("status")).as_deref() == Some("connected") {
-            if let Ok(modes) = fs::read_to_string(p.join("modes")) {
-                if let Some(first) = modes.lines().next() {
-                    let m = first.trim();
-                    if !m.is_empty() {
-                        return Some(m.to_string());
-                    }
-                }
+        if read_trimmed(&p.join("status")).as_deref() == Some("connected")
+            && read_trimmed(&p.join("enabled")).as_deref() != Some("disabled")
+        {
+            if let Some(mode_str) = fs::read_to_string(p.join("modes"))
+                .ok()
+                .and_then(|m| m.lines().next().map(|l| l.trim().to_string()))
+                .filter(|s| !s.is_empty())
+            {
+                return Some(mode_str);
             }
         }
     }
@@ -352,8 +535,15 @@ fn read_os_name() -> String {
 
 pub fn read_system_info() -> SystemInfoSnapshot {
     let dmi = Path::new("/sys/class/dmi/id");
-    let product_name = read_trimmed(&dmi.join("product_name")).unwrap_or_else(|| "ASUS Laptop".into());
+    let raw_product = read_trimmed(&dmi.join("product_name")).unwrap_or_else(|| "ASUS Laptop".into());
     let board_name = read_trimmed(&dmi.join("board_name")).unwrap_or_else(|| "Unknown".into());
+    // Deduplicate repeated suffixes like "ASUS TUF Gaming A15 FA507NU_FA507NU" -> "ASUS TUF Gaming A15 FA507NU"
+    let product_name = if !board_name.is_empty() && board_name != "Unknown" {
+        let dup = format!("{board_name}_{board_name}");
+        raw_product.replace(&dup, &board_name)
+    } else {
+        raw_product
+    };
     let bios_version = read_trimmed(&dmi.join("bios_version")).unwrap_or_default();
     let bios_date = read_trimmed(&dmi.join("bios_date")).unwrap_or_default();
 
@@ -411,5 +601,41 @@ pub fn read_system_info() -> SystemInfoSnapshot {
         desktop_env,
         session_type,
         uptime_secs,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_all_display_tool_formats() {
+        assert_eq!(
+            parse_res_and_hz_line("    1920x1080 @ 144.063 Hz (current) (preferred)").as_deref(),
+            Some("1920x1080 @ 144Hz")
+        );
+        assert_eq!(
+            parse_res_and_hz_line("  1920x1080 px, 144.063004 Hz (preferred, current)").as_deref(),
+            Some("1920x1080 @ 144Hz")
+        );
+        assert_eq!(
+            parse_res_and_hz_line("\x1b[1;32m1:1920x1080@144*!\x1b[0m").as_deref(),
+            Some("1920x1080 @ 144Hz")
+        );
+        assert_eq!(
+            parse_res_and_hz_line("\t1920x1080@144.06300 at 0x0").as_deref(),
+            Some("1920x1080 @ 144Hz")
+        );
+        assert_eq!(
+            parse_res_and_hz_line("   1920x1080     144.06*+  60.06").as_deref(),
+            Some("1920x1080 @ 144Hz")
+        );
+    }
+
+    #[test]
+    fn live_display_resolution_check() {
+        let mode = read_display_resolution();
+        println!("LIVE_DISPLAY_MODE={:?}", mode);
+        assert!(mode.is_some());
     }
 }

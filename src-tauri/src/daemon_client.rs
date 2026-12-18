@@ -1,8 +1,8 @@
 use crate::ipc::{DaemonEvent, DaemonRequest, DaemonResponse, SOCKET_PATH};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub fn is_daemon_running() -> bool {
     if !Path::new(SOCKET_PATH).exists() {
@@ -11,25 +11,56 @@ pub fn is_daemon_running() -> bool {
     matches!(send_request(&DaemonRequest::Ping), Ok(DaemonResponse::Pong))
 }
 
+/// Sends a single strictly-typed RPC request over an isolated short-lived Unix socket connection
+/// (connect -> write -> read -> close) with 15s timeout and WouldBlock/Interrupted retry protection.
 pub fn send_request(req: &DaemonRequest) -> Result<DaemonResponse, String> {
-    let mut stream = UnixStream::connect(SOCKET_PATH).map_err(|_| {
-        "ERR_DAEMON_OFFLINE".to_string()
-    })?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let mut stream = UnixStream::connect(SOCKET_PATH).map_err(|_| "ERR_DAEMON_OFFLINE".to_string())?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(8)));
 
     let mut line = serde_json::to_string(req).map_err(|e| format!("IPC serialize error: {e}"))?;
     line.push('\n');
-    stream
-        .write_all(line.as_bytes())
-        .and_then(|_| stream.flush())
-        .map_err(|e| format!("IPC write error: {e}"))?;
+
+    let write_deadline = Instant::now() + Duration::from_secs(8);
+    let bytes = line.as_bytes();
+    let mut written = 0usize;
+    while written < bytes.len() {
+        match stream.write(&bytes[written..]) {
+            Ok(0) => return Err("ERR_DAEMON_OFFLINE".into()),
+            Ok(n) => written += n,
+            Err(e) if matches!(e.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) => {
+                if Instant::now() >= write_deadline {
+                    return Err("IPC write timeout waiting for vaned".into());
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => return Err(format!("IPC write error: {e}")),
+        }
+    }
+    let _ = stream.flush();
 
     let mut reader = BufReader::new(stream);
     let mut resp_line = String::new();
-    reader
-        .read_line(&mut resp_line)
-        .map_err(|e| format!("IPC read error: {e}"))?;
+    let read_deadline = Instant::now() + Duration::from_secs(15);
+
+    loop {
+        match reader.read_line(&mut resp_line) {
+            Ok(0) => {
+                if resp_line.trim().is_empty() {
+                    return Err("ERR_DAEMON_OFFLINE".into());
+                }
+                break;
+            }
+            Ok(_) => break,
+            Err(e) if matches!(e.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) => {
+                if Instant::now() >= read_deadline {
+                    return Err("IPC read timeout waiting for vaned".into());
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            Err(e) => return Err(format!("IPC read error: {e}")),
+        }
+    }
 
     if resp_line.trim().is_empty() {
         return Err("ERR_DAEMON_OFFLINE".into());
@@ -45,7 +76,7 @@ pub fn send_request(req: &DaemonRequest) -> Result<DaemonResponse, String> {
     }
 }
 
-/// Spawns a persistent background subscriber to `/run/vaned.sock` for real-time hotkey & AC events.
+/// Spawns a separate persistent background subscriber to `/run/vaned.sock` for real-time hotkey & AC events.
 pub fn spawn_event_subscriber<F>(on_event: F)
 where
     F: Fn(DaemonEvent) + Send + 'static,

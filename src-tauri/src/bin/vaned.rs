@@ -46,6 +46,7 @@ fn broadcast_event(subs: &Subscribers, evt: DaemonEvent) {
 fn handle_request(
     req: DaemonRequest,
     hk_status: &Arc<Mutex<HotkeyListenerStatus>>,
+    gpu_lock: &Arc<Mutex<()>>,
 ) -> DaemonResponse {
     match req {
         DaemonRequest::Ping => DaemonResponse::Pong,
@@ -79,11 +80,15 @@ fn handle_request(
             Ok(p) => DaemonResponse::Profile(p),
             Err(e) => DaemonResponse::Error(e),
         },
-        DaemonRequest::SetGpuMode { mode } => match set_gpu_mode(&mode) {
-            Ok((state, optimized)) => DaemonResponse::Gpu { state, optimized },
-            Err(e) => DaemonResponse::Error(e),
-        },
+        DaemonRequest::SetGpuMode { mode } => {
+            let _guard = gpu_lock.lock().unwrap();
+            match set_gpu_mode(&mode) {
+                Ok((state, optimized)) => DaemonResponse::Gpu { state, optimized },
+                Err(e) => DaemonResponse::Error(e),
+            }
+        }
         DaemonRequest::CancelPendingGpu { gpu_optimized } => {
+            let _guard = gpu_lock.lock().unwrap();
             match cancel_pending_gpu_mode(gpu_optimized) {
                 Ok(state) => DaemonResponse::Gpu {
                     state,
@@ -181,6 +186,7 @@ fn handle_client(
     stream: UnixStream,
     subs: Subscribers,
     hk_status: Arc<Mutex<HotkeyListenerStatus>>,
+    gpu_lock: Arc<Mutex<()>>,
 ) {
     let Ok(write_stream) = stream.try_clone() else {
         return;
@@ -212,7 +218,7 @@ fn handle_client(
         return;
     }
 
-    let resp = handle_request(req, &hk_status);
+    let resp = handle_request(req, &hk_status, &gpu_lock);
     let mut ws = write_stream;
     if let Ok(mut s) = serde_json::to_string(&resp) {
         s.push('\n');
@@ -239,6 +245,7 @@ fn main() {
 
     let subscribers: Subscribers = Arc::new(Mutex::new(Vec::new()));
     let hk_status = Arc::new(Mutex::new(probe_hotkey_status()));
+    let gpu_lock = Arc::new(Mutex::new(()));
 
     let subs_for_hk = Arc::clone(&subscribers);
     let broadcast_fn = Arc::new(move |evt: DaemonEvent| {
@@ -254,7 +261,8 @@ fn main() {
             Ok(stream) => {
                 let subs_clone = Arc::clone(&subscribers);
                 let hk_clone = Arc::clone(&hk_status);
-                std::thread::spawn(move || handle_client(stream, subs_clone, hk_clone));
+                let gpu_clone = Arc::clone(&gpu_lock);
+                std::thread::spawn(move || handle_client(stream, subs_clone, hk_clone, gpu_clone));
             }
             Err(e) => {
                 eprintln!("vaned: accept error: {e}");

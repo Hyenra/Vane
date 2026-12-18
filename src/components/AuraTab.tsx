@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from "react";
-import { Palette, Power, Rainbow, Sparkles, Sun, Waves, Zap } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { Palette, Pipette, Power, Rainbow, Sparkles, Sun, Waves, Zap } from "lucide-react";
 import type { SystemBootstrap } from "../types";
 
 interface AuraTabProps {
@@ -51,6 +51,7 @@ export const AuraTab: React.FC<AuraTabProps> = ({
   const { keyboard } = data;
   const currentHex = rgbToHex(keyboard.red, keyboard.green, keyboard.blue).toUpperCase();
   const [hexInput, setHexInput] = useState(currentHex);
+  const colorInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setHexInput(currentHex);
@@ -187,19 +188,35 @@ export const AuraTab: React.FC<AuraTabProps> = ({
                 );
               })}
 
+              <button
+                type="button"
+                onClick={() => colorInputRef.current?.click()}
+                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full transition-transform hover:scale-110"
+                style={{
+                  backgroundColor: "var(--bg-well)",
+                  color: "var(--text-secondary)",
+                  border: "1px dashed var(--border-strong)",
+                }}
+                title={t("keyboard.color")}
+              >
+                <Pipette size={13} strokeWidth={1.9} />
+              </button>
+
               <input
+                ref={colorInputRef}
                 type="color"
                 value={currentHex.toLowerCase()}
                 onChange={(e) => {
                   const [r, g, b] = hexToRgb(e.target.value);
                   onSetRgb(keyboard.mode, r, g, b, keyboard.speed);
                 }}
-                className="h-7 w-9 cursor-pointer rounded-lg border-0 bg-transparent p-0"
-                title={t("keyboard.color")}
+                className="sr-only"
+                tabIndex={-1}
+                aria-hidden="true"
               />
             </div>
 
-            {/* Compact HEX Input + Live Color Preview Pill */}
+            {/* Compact HEX Input + Clickable Live Color Preview Pill */}
             <div
               className="flex items-center gap-2.5 rounded-xl px-3 py-2"
               style={{
@@ -207,8 +224,11 @@ export const AuraTab: React.FC<AuraTabProps> = ({
                 border: "1px solid var(--border-subtle)",
               }}
             >
-              <span
-                className="h-5 w-8 shrink-0 rounded-md"
+              <button
+                type="button"
+                onClick={() => colorInputRef.current?.click()}
+                title={t("keyboard.color")}
+                className="h-5 w-8 shrink-0 cursor-pointer rounded-md transition-transform hover:scale-105"
                 style={{
                   backgroundColor: `rgb(${keyboard.red}, ${keyboard.green}, ${keyboard.blue})`,
                   border: "1px solid var(--border-strong)",
