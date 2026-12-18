@@ -290,17 +290,77 @@ button.full-fan-btn.active {
     color: #fdba74;
 }
 
-button.swatch-btn {
-    border-radius: 999px;
-    min-width: 28px;
-    min-height: 28px;
+flowboxchild {
     padding: 0;
-    border: 2px solid rgba(255, 255, 255, 0.14);
+    margin: 0;
+    background: transparent;
+}
+
+button.swatch-btn {
+    border-radius: 10px;
+    min-width: 34px;
+    min-height: 34px;
+    padding: 0;
+    border: 2px solid rgba(255, 255, 255, 0.16);
     box-shadow: none;
+}
+
+button.swatch-btn:hover {
+    border-color: rgba(255, 255, 255, 0.55);
 }
 
 button.swatch-btn.active {
     border-color: #ffffff;
+    box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.25);
+}
+
+button.danger-action {
+    background-color: rgba(239, 68, 68, 0.11);
+    border: 1px solid rgba(239, 68, 68, 0.34);
+    border-radius: 10px;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #fca5a5;
+    box-shadow: none;
+}
+
+button.danger-action:hover {
+    background-color: rgba(239, 68, 68, 0.22);
+    border-color: rgba(239, 68, 68, 0.55);
+}
+
+entry.hex-entry {
+    background-color: #161a25;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 9px;
+    padding: 4px 10px;
+    font-family: monospace;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #f1f5f9;
+    min-height: 30px;
+}
+
+.authority-box-factory {
+    background-color: rgba(56, 189, 248, 0.08);
+    border: 1px solid rgba(56, 189, 248, 0.32);
+    border-radius: 12px;
+    padding: 10px 14px;
+}
+
+.authority-box-custom {
+    background-color: rgba(249, 115, 22, 0.10);
+    border: 1px solid rgba(249, 115, 22, 0.42);
+    border-radius: 12px;
+    padding: 10px 14px;
+}
+
+.authority-box-full {
+    background-color: rgba(239, 68, 68, 0.13);
+    border: 1px solid rgba(239, 68, 68, 0.50);
+    border-radius: 12px;
+    padding: 10px 14px;
 }
 
 .hotkey-chip {

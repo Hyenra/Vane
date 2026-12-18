@@ -211,6 +211,31 @@ class ProfileFanConfig:
         )
 
 
+DEFAULT_SAVED_COLORS: list[list[int]] = [
+    [235, 240, 255],  # Titanium White
+    [245, 158, 11],   # Warm Amber
+    [249, 115, 22],   # Signal Orange
+    [225, 29, 72],    # Crimson Ember
+    [56, 189, 248],   # Ice Cyan
+    [16, 185, 129],   # Emerald Mint
+]
+
+
+def sanitize_saved_colors(raw: Any) -> list[list[int]]:
+    if not isinstance(raw, list):
+        return [list(c) for c in DEFAULT_SAVED_COLORS]
+    out: list[list[int]] = []
+    for item in raw:
+        if isinstance(item, (list, tuple)) and len(item) >= 3:
+            try:
+                rgb = [max(0, min(255, int(item[i]))) for i in range(3)]
+                if rgb not in out:
+                    out.append(rgb)
+            except (TypeError, ValueError):
+                continue
+    return out[:24] if out else [list(c) for c in DEFAULT_SAVED_COLORS]
+
+
 @dataclass
 class AuraConfig:
     brightness: int = 3
@@ -223,12 +248,16 @@ class AuraConfig:
     awake: bool = True
     sleep: bool = False  # Default off on sleep so laptop doesn't blink all night
     shutdown: bool = False
+    saved_colors: list[list[int]] = field(
+        default_factory=lambda: [list(c) for c in DEFAULT_SAVED_COLORS]
+    )
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> AuraConfig:
+        has_saved = "saved_colors" in data
         return cls(
             brightness=max(0, min(3, int(data.get("brightness", 3)))),
             mode=max(0, min(3, int(data.get("mode", 0)))),
@@ -240,6 +269,11 @@ class AuraConfig:
             awake=bool(data.get("awake", True)),
             sleep=bool(data.get("sleep", False)),
             shutdown=bool(data.get("shutdown", False)),
+            saved_colors=(
+                sanitize_saved_colors(data.get("saved_colors"))
+                if has_saved
+                else [list(c) for c in DEFAULT_SAVED_COLORS]
+            ),
         )
 
 

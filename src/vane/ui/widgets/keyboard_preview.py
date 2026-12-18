@@ -27,8 +27,9 @@ class KeyboardAuraPreview(Gtk.DrawingArea):
 
     def __init__(self) -> None:
         super().__init__()
-        self.set_content_height(175)
+        self.set_content_height(190)
         self.set_hexpand(True)
+        self.set_vexpand(True)
         self.set_draw_func(self._on_draw)
 
         self._brightness = 3
@@ -101,13 +102,23 @@ class KeyboardAuraPreview(Gtk.DrawingArea):
     ) -> None:
         r, g, b, glow_a = self._compute_live_rgba()
 
-        deck_w = min(width - 12.0, 560.0)
-        deck_h = min(height - 10.0, 158.0)
+        # Aspect-locked fluid scaling across small windows AND full-screen 1080p/1440p
+        aspect = 3.45
+        avail_w = max(160.0, width - 16.0)
+        avail_h = max(90.0, height - 12.0)
+        if avail_w / avail_h > aspect:
+            deck_h = avail_h
+            deck_w = deck_h * aspect
+        else:
+            deck_w = avail_w
+            deck_h = deck_w / aspect
+
         dx = (width - deck_w) / 2.0
         dy = (height - deck_h) / 2.0
+        corner_r = max(12.0, deck_h * 0.085)
 
         # Chassis deck outline
-        _rounded(cr, dx, dy, deck_w, deck_h, 14.0)
+        _rounded(cr, dx, dy, deck_w, deck_h, corner_r)
         cr.set_source_rgba(0.055, 0.065, 0.09, 1.0)
         cr.fill_preserve()
 
@@ -121,7 +132,7 @@ class KeyboardAuraPreview(Gtk.DrawingArea):
                 dy + deck_h * 0.55,
                 deck_w * 0.62,
             )
-            rad.add_color_stop_rgba(0.0, r, g, b, 0.26 * glow_a)
+            rad.add_color_stop_rgba(0.0, r, g, b, 0.28 * glow_a)
             rad.add_color_stop_rgba(1.0, r, g, b, 0.02 * glow_a)
             cr.set_source(rad)
             cr.fill_preserve()
@@ -130,11 +141,12 @@ class KeyboardAuraPreview(Gtk.DrawingArea):
         cr.set_source_rgba(1.0, 1.0, 1.0, 0.08)
         cr.stroke()
 
-        pad_x = dx + 16.0
-        pad_y = dy + 13.0
-        inner_w = deck_w - 32.0
-        inner_h = deck_h - 26.0
-        gap = 3.2
+        pad_x = dx + deck_w * 0.028
+        pad_y = dy + deck_h * 0.082
+        inner_w = deck_w - 2.0 * (deck_w * 0.028)
+        inner_h = deck_h - 2.0 * (deck_h * 0.082)
+        gap = max(2.8, deck_w * 0.0056)
+        key_r = max(2.8, deck_h * 0.02)
 
         # Top-left dedicated TUF 4-key hotbar (Vol-, Vol+, Mic, Armoury Crate)
         hot_h = inner_h * 0.115
@@ -142,10 +154,10 @@ class KeyboardAuraPreview(Gtk.DrawingArea):
         for k in range(4):
             kx = pad_x + (k + 1.2) * (kw_small + gap)
             is_ac_key = k == 3
-            _rounded(cr, kx, pad_y, kw_small, hot_h, 2.5)
+            _rounded(cr, kx, pad_y, kw_small, hot_h, key_r * 0.85)
             cr.set_source_rgba(0.10, 0.12, 0.16, 1.0)
             cr.fill_preserve()
-            cr.set_line_width(1.1 if is_ac_key else 0.85)
+            cr.set_line_width(1.15 if is_ac_key else 0.85)
             if glow_a > 0.01:
                 cr.set_source_rgba(r, g, b, (0.95 if is_ac_key else 0.58) * glow_a)
             else:
@@ -153,8 +165,9 @@ class KeyboardAuraPreview(Gtk.DrawingArea):
             cr.stroke()
 
         # 6 main keyboard rows (F-row, Numbers, QWERTY, ASDF, ZXCV, Spacebar + Numpad)
-        rows_y0 = pad_y + hot_h + 6.0
-        avail_h = inner_h - hot_h - 6.0
+        hot_gap = max(5.0, deck_h * 0.038)
+        rows_y0 = pad_y + hot_h + hot_gap
+        avail_rows_h = inner_h - hot_h - hot_gap
         row_heights = [0.13, 0.165, 0.165, 0.165, 0.165, 0.175]
         row_layouts: list[list[tuple[float, bool]]] = [
             [(1.0, False)] * 13 + [(0.4, False)] + [(0.92, False)] * 4,
@@ -167,7 +180,7 @@ class KeyboardAuraPreview(Gtk.DrawingArea):
 
         cur_y = rows_y0
         for r_idx, layout in enumerate(row_layouts):
-            rh = avail_h * row_heights[r_idx] - gap
+            rh = avail_rows_h * row_heights[r_idx] - gap
             total_units = sum(u for u, _ in layout)
             unit_w = (inner_w - gap * (len(layout) - 1)) / total_units
             cur_x = pad_x
@@ -179,7 +192,7 @@ class KeyboardAuraPreview(Gtk.DrawingArea):
                     cur_x += kw + gap
                     continue
 
-                _rounded(cr, cur_x, cur_y, kw, rh, 3.0)
+                _rounded(cr, cur_x, cur_y, kw, rh, key_r)
                 if is_wasd:
                     # Translucent TUF WASD keycaps glow brighter internally
                     if glow_a > 0.01:
@@ -190,7 +203,7 @@ class KeyboardAuraPreview(Gtk.DrawingArea):
                     cr.set_source_rgba(0.095, 0.11, 0.15, 0.96)
                 cr.fill_preserve()
 
-                cr.set_line_width(1.15 if is_wasd else 0.85)
+                cr.set_line_width(1.25 if is_wasd else 0.9)
                 if glow_a > 0.01:
                     cr.set_source_rgba(r, g, b, (0.95 if is_wasd else 0.62) * glow_a)
                 else:

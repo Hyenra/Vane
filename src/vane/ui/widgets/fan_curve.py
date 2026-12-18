@@ -31,6 +31,7 @@ class FanCurveEditor(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.add_css_class("surface-card")
         self.set_hexpand(True)
+        self.set_vexpand(True)
 
         self._accent = accent_rgb
         self._on_changed = on_changed
@@ -56,7 +57,7 @@ class FanCurveEditor(Gtk.Box):
         self.append(hdr)
 
         self._canvas = Gtk.DrawingArea()
-        self._canvas.set_content_height(225)
+        self._canvas.set_content_height(260)
         self._canvas.set_hexpand(True)
         self._canvas.set_vexpand(True)
         self._canvas.set_draw_func(self._on_draw)
@@ -221,35 +222,43 @@ class FanCurveEditor(Gtk.Box):
         cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
         cr.set_font_size(10.0)
 
-        # Horizontal PWM % gridlines
-        for pct in (0, 25, 50, 75, 100):
+        # Horizontal PWM % gridlines (10% resolution when tall, 25% when compact)
+        pwm_steps = tuple(range(0, 101, 10)) if ph >= 300 else (0, 25, 50, 75, 100)
+        for pct in pwm_steps:
             _, gy = self._pt_to_xy(TEMP_MIN, pct, width, height)
+            is_major = pct % 20 == 0 or ph < 300
             cr.set_line_width(1.0)
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.055 if pct not in (0, 100) else 0.09)
+            cr.set_source_rgba(
+                1.0, 1.0, 1.0, 0.085 if pct in (0, 50, 100) else (0.055 if is_major else 0.03)
+            )
             cr.move_to(x0, gy)
             cr.line_to(x0 + pw, gy)
             cr.stroke()
 
-            label = f"{pct}%"
-            ext = cr.text_extents(label)
-            cr.set_source_rgba(0.55, 0.60, 0.70, 0.85)
-            cr.move_to(x0 - ext.width - 8.0, gy + 3.5)
-            cr.show_text(label)
+            if is_major or pct in (0, 100):
+                label = f"{pct}%"
+                ext = cr.text_extents(label)
+                cr.set_source_rgba(0.55, 0.60, 0.70, 0.85)
+                cr.move_to(x0 - ext.width - 8.0, gy + 3.5)
+                cr.show_text(label)
 
-        # Vertical Temperature °C gridlines
-        for temp in range(20, 101, 10):
+        # Vertical Temperature °C gridlines (5°C minor ticks when wide)
+        temp_step = 5 if pw >= 440 else 10
+        for temp in range(20, 101, temp_step):
             gx, _ = self._pt_to_xy(temp, 0, width, height)
+            is_major_t = temp % 10 == 0
             cr.set_line_width(1.0)
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.05)
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.055 if is_major_t else 0.028)
             cr.move_to(gx, y0)
             cr.line_to(gx, y0 + ph)
             cr.stroke()
 
-            label = f"{temp}°"
-            ext = cr.text_extents(label)
-            cr.set_source_rgba(0.55, 0.60, 0.70, 0.85)
-            cr.move_to(gx - ext.width / 2.0, y0 + ph + 16.0)
-            cr.show_text(label)
+            if is_major_t:
+                label = f"{temp}°"
+                ext = cr.text_extents(label)
+                cr.set_source_rgba(0.55, 0.60, 0.70, 0.85)
+                cr.move_to(gx - ext.width / 2.0, y0 + ph + 16.0)
+                cr.show_text(label)
 
         # Live temperature vertical hairline indicator
         if self._live_temp is not None and TEMP_MIN <= self._live_temp <= TEMP_MAX:

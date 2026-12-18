@@ -31,8 +31,9 @@ class TelemetryArcCard(Gtk.Box):
         self._sub_text = ""
 
         self._canvas = Gtk.DrawingArea()
-        self._canvas.set_content_width(54)
-        self._canvas.set_content_height(54)
+        self._canvas.set_content_width(62)
+        self._canvas.set_content_height(62)
+        self._canvas.set_valign(Gtk.Align.CENTER)
         self._canvas.set_draw_func(self._on_draw)
         self.append(self._canvas)
 
