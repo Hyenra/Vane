@@ -7,6 +7,7 @@ from typing import Any
 
 from .i18n import i18n
 
+THEMES = ("graphite", "midnight", "nord", "amber", "light")
 PROFILES = ("quiet", "balanced", "performance")
 GPU_MODES = ("eco", "hybrid", "ultimate")
 AURA_MODES = (
@@ -280,10 +281,13 @@ class AuraConfig:
 @dataclass
 class PersistentConfig:
     language: str = field(default_factory=lambda: i18n.lang)
+    theme: str = "graphite"
+    sidebar_collapsed: bool = False
     profile: str = "balanced"
     charge_limit: int = 80
     panel_overdrive: bool = True
     desired_gpu_mode: str = "hybrid"
+    hotkey_profile: str = "auto"
     aura: AuraConfig = field(default_factory=AuraConfig)
     fan_curves: dict[str, ProfileFanConfig] = field(
         default_factory=lambda: {
@@ -294,10 +298,13 @@ class PersistentConfig:
     def to_dict(self) -> dict[str, Any]:
         return {
             "language": self.language,
+            "theme": self.theme,
+            "sidebar_collapsed": self.sidebar_collapsed,
             "profile": self.profile,
             "charge_limit": self.charge_limit,
             "panel_overdrive": self.panel_overdrive,
             "desired_gpu_mode": self.desired_gpu_mode,
+            "hotkey_profile": self.hotkey_profile,
             "aura": self.aura.to_dict(),
             "fan_curves": {k: v.to_dict() for k, v in self.fan_curves.items()},
         }
@@ -315,12 +322,18 @@ class PersistentConfig:
         gpu_mode = data.get("desired_gpu_mode", "hybrid")
         if gpu_mode not in GPU_MODES:
             gpu_mode = "hybrid"
+        theme = data.get("theme", "graphite")
+        if theme not in THEMES:
+            theme = "graphite"
         return cls(
             language=data.get("language", i18n.lang) if data.get("language") in ("tr", "en") else i18n.lang,
+            theme=theme,
+            sidebar_collapsed=bool(data.get("sidebar_collapsed", False)),
             profile=profile,
             charge_limit=max(40, min(100, int(data.get("charge_limit", 80)))),
             panel_overdrive=bool(data.get("panel_overdrive", True)),
             desired_gpu_mode=gpu_mode,
+            hotkey_profile=str(data.get("hotkey_profile", "auto")),
             aura=AuraConfig.from_dict(data.get("aura") or {}),
             fan_curves=fan_curves,
         )

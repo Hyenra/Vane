@@ -35,7 +35,9 @@ class AsusControlDaemon:
         self.config_path = Path(config_path)
         self.hw = AsusHardware()
         self.config = self._load_or_init_config()
-        self.hotkeys = AsusHotkeyMonitor(self._handle_hotkey)
+        self.hotkeys = AsusHotkeyMonitor(
+            self._handle_hotkey, profile_setting=self.config.hotkey_profile
+        )
         self._subscribers: set[asyncio.StreamWriter] = set()
         self._server: asyncio.AbstractServer | None = None
         self._watch_task: asyncio.Task[None] | None = None
@@ -254,6 +256,7 @@ class AsusControlDaemon:
             "device": self.hw.get_device_info(),
             "config": self.config.to_dict(),
             "gpu": self.hw.get_gpu_status(),
+            "hotkey_profile": self.hotkeys.profile.to_dict(),
             "hardware_curves": self.hw.read_hardware_fan_curves(),
             "telemetry": self.hw.get_telemetry(),
         }
@@ -317,6 +320,22 @@ class AsusControlDaemon:
                 self.config.language = lang
                 self._save_config()
             return {"language": self.config.language}
+
+        if action == "set_app_prefs":
+            if "theme" in params:
+                self.config.theme = str(params["theme"])
+            if "sidebar_collapsed" in params:
+                self.config.sidebar_collapsed = bool(params["sidebar_collapsed"])
+            if "hotkey_profile" in params:
+                self.config.hotkey_profile = str(params["hotkey_profile"])
+                self.hotkeys.set_profile_setting(self.config.hotkey_profile)
+            self._save_config()
+            await self._broadcast({"event": "state_changed"})
+            return {
+                "theme": self.config.theme,
+                "sidebar_collapsed": self.config.sidebar_collapsed,
+                "hotkey_profile": self.hotkeys.profile.to_dict(),
+            }
 
         if action == "set_profile":
             prof = params["profile"]
