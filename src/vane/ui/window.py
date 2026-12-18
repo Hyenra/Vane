@@ -1,4 +1,4 @@
-"""Main GTK4 / Libadwaita fluid full-window studio for Vane."""
+"""Main GTK4 / Libadwaita studio window for Vane (NZXT CAM / ProArt inspired)."""
 
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ from ..osd_bridge import OsdBridge
 from ..protocol import DaemonClient
 from .widgets.fan_curve import FanCurveEditor
 from .widgets.gauges import TelemetryArcCard
+from .widgets.icons import GpuRoutingVisual, ProfileMiniVisual, VectorIcon
 from .widgets.keyboard_preview import KeyboardAuraPreview
 
 log = logging.getLogger("vane.ui")
@@ -40,11 +41,31 @@ PROFILE_ACCENTS: dict[str, tuple[float, float, float]] = {
     "performance": (0.98, 0.45, 0.09), # #F97316 Signal Amber/Orange
 }
 
+GPU_ACCENTS: dict[str, tuple[float, float, float]] = {
+    "eco": (0.06, 0.73, 0.51),
+    "hybrid": (0.22, 0.74, 0.97),
+    "ultimate": (0.96, 0.62, 0.04),
+}
+
+AURA_ICON_NAMES: dict[int, str] = {
+    0: "aura_static",
+    1: "aura_breathing",
+    2: "aura_cycle",
+    3: "aura_strobe",
+}
+
+NAV_ITEMS: tuple[tuple[str, str, str], ...] = (
+    ("overview", "nav_dashboard", "nav_dashboard"),
+    ("fans", "fan_turbine", "nav_fans"),
+    ("aura", "nav_aura", "nav_aura"),
+    ("system", "nav_system", "nav_system"),
+)
+
 HEX_COLOR_RE = re.compile(r"^#?([0-9a-fA-F]{6})$")
 
 
 class AsusControlWindow(Adw.ApplicationWindow):
-    """Fluid, full-viewport hardware control studio window."""
+    """Flagship left-sidebar hardware studio window with vector schematics & sparklines."""
 
     def __init__(
         self,
@@ -56,8 +77,8 @@ class AsusControlWindow(Adw.ApplicationWindow):
         super().__init__(application=application)
         self.add_css_class("asus-main-window")
         self.set_title("Vane")
-        self.set_default_size(1100, 740)
-        self.set_size_request(860, 600)
+        self.set_default_size(1160, 760)
+        self.set_size_request(920, 620)
         self.set_hide_on_close(hide_on_close)
 
         self.client = client
@@ -71,6 +92,7 @@ class AsusControlWindow(Adw.ApplicationWindow):
         self.gpu_transition_note: str = ""
         self.full_fan_active: bool = False
         self.editing_fan_profile: str = "balanced"
+        self._active_tab_id: str = "overview"
         self._updating_ui = False
         self._rgb_slider_debounce_id: int | None = None
         self._swatch_css_provider = Gtk.CssProvider()
@@ -84,8 +106,8 @@ class AsusControlWindow(Adw.ApplicationWindow):
             )
 
         self._i18n_bindings: list[tuple[Any, str, str]] = []
-        self._nav_buttons: dict[str, Gtk.Button] = {}
-        self._profile_cards: dict[str, tuple[Gtk.Button, Gtk.Label]] = {}
+        self._nav_buttons: dict[str, tuple[Gtk.Button, VectorIcon, str]] = {}
+        self._profile_cards: dict[str, tuple[Gtk.Button, Gtk.Label, ProfileMiniVisual]] = {}
         self._gpu_cards_ov: dict[str, Gtk.Button] = {}
         self._gpu_cards_sys: dict[str, Gtk.Button] = {}
         self._bright_btns_ov: dict[int, Gtk.Button] = {}
@@ -109,7 +131,7 @@ class AsusControlWindow(Adw.ApplicationWindow):
         self.connect("unmap", self._on_window_unmap)
 
     # ------------------------------------------------------------------
-    # Helper for reactive TR / EN text binding
+    # Reactive TR / EN Localization Helper
     # ------------------------------------------------------------------
     def _bind_text(self, widget: Any, key: str, setter: str = "set_text") -> Any:
         getattr(widget, setter)(i18n.t(key))
@@ -126,64 +148,103 @@ class AsusControlWindow(Adw.ApplicationWindow):
         self.btn_lang_tr.remove_css_class("active")
         self.btn_lang_en.remove_css_class("active")
         (self.btn_lang_tr if lang == "tr" else self.btn_lang_en).add_css_class("active")
+        self._update_page_header_title()
         self._sync_ui_from_state()
 
     # ------------------------------------------------------------------
-    # Complete Fluid Layout Construction (No narrow Adw.Clamp bottleneck!)
+    # Shell Construction: Left Fixed Sidebar + Right Content Pane
     # ------------------------------------------------------------------
     def _build_layout(self) -> None:
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        root.set_hexpand(True)
-        root.set_vexpand(True)
-        self.set_content(root)
+        shell = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        shell.set_hexpand(True)
+        shell.set_vexpand(True)
+        self.set_content(shell)
 
-        header = Adw.HeaderBar()
-        header.add_css_class("asus-header")
-        header.set_show_title(True)
+        # 1. Left Fixed Navigation Rail (NZXT CAM / ProArt Hub pattern)
+        sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        sidebar.add_css_class("vane-sidebar")
+        sidebar.set_size_request(224, -1)
+        sidebar.set_vexpand(True)
 
-        # Left title cluster: Brand + Model pill + Daemon status pill
-        left_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        left_box.set_valign(Gtk.Align.CENTER)
-
-        brand_lbl = Gtk.Label(label="Vane")
-        brand_lbl.add_css_class("brand-title")
-        left_box.append(brand_lbl)
-
-        board = self.device_info.get("board_name") or self.device_info.get(
-            "product_name", "Laptop"
+        # Brand Header
+        brand_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=11)
+        brand_row.set_margin_start(4)
+        brand_row.set_margin_bottom(6)
+        self.brand_emblem = VectorIcon(
+            "brand_emblem", size=40, accent_rgb=(0.98, 0.45, 0.09), badge=True
         )
+        brand_row.append(self.brand_emblem)
+
+        brand_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        brand_col.set_valign(Gtk.Align.CENTER)
+        w_lbl = Gtk.Label(label="VANE", xalign=0.0)
+        w_lbl.add_css_class("brand-wordmark")
+        s_lbl = Gtk.Label(label="HARDWARE STUDIO", xalign=0.0)
+        s_lbl.add_css_class("brand-sub")
+        brand_col.append(w_lbl)
+        brand_col.append(s_lbl)
+        brand_row.append(brand_col)
+        sidebar.append(brand_row)
+
+        # Vertical Icon Navigation List
+        nav_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        nav_list.set_vexpand(True)
+
+        for tab_id, icon_name, label_key in NAV_ITEMS:
+            btn = Gtk.Button()
+            btn.add_css_class("sidebar-nav-btn")
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=11)
+            ic = VectorIcon(
+                icon_name, size=22, accent_rgb=(0.60, 0.65, 0.75), badge=False
+            )
+            lbl = self._bind_text(Gtk.Label(xalign=0.0), label_key)
+            lbl.set_hexpand(True)
+            row.append(ic)
+            row.append(lbl)
+            btn.set_child(row)
+            btn.connect("clicked", lambda _b, t=tab_id: self._switch_tab(t))
+            nav_list.append(btn)
+            self._nav_buttons[tab_id] = (btn, ic, label_key)
+
+        sidebar.append(nav_list)
+
+        # Bottom Hardware Identity & Daemon Status Card
+        dev_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        dev_card.add_css_class("sidebar-device-card")
+
+        dev_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=9)
+        dev_ic = VectorIcon("laptop", size=30, accent_rgb=(0.22, 0.74, 0.97), badge=True)
+        dev_top.append(dev_ic)
+
+        dev_txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        dev_txt.set_valign(Gtk.Align.CENTER)
+        dev_txt.set_hexpand(True)
+
+        prod_raw = self.device_info.get("product_name", "Laptop")
+        prod_short = prod_raw.replace("ASUS ", "")
+        if len(prod_short) > 20:
+            prod_short = prod_short[:20].rstrip()
+        d_name = Gtk.Label(label=prod_short, xalign=0.0)
+        d_name.add_css_class("device-name-lbl")
+
+        board = self.device_info.get("board_name") or ""
         bios = self.device_info.get("bios_version", "")
         bios_short = bios.split(".")[-1] if "." in bios else bios
-        badge_txt = f"{board} • BIOS {bios_short}" if bios_short else board
-        self.model_badge = Gtk.Label(label=badge_txt)
-        self.model_badge.add_css_class("model-badge")
-        left_box.append(self.model_badge)
+        meta_str = f"{board} • BIOS {bios_short}" if (board and bios_short) else (board or "Linux")
+        self.sidebar_meta_lbl = Gtk.Label(label=meta_str, xalign=0.0)
+        self.sidebar_meta_lbl.add_css_class("device-meta-lbl")
 
-        self.daemon_badge = Gtk.Label(label="")
-        left_box.append(self.daemon_badge)
-        header.pack_start(left_box)
+        dev_txt.append(d_name)
+        dev_txt.append(self.sidebar_meta_lbl)
+        dev_top.append(dev_txt)
+        dev_card.append(dev_top)
 
-        # Center segmented navigation rail
-        nav_rail = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
-        nav_rail.add_css_class("nav-rail")
-        nav_rail.set_valign(Gtk.Align.CENTER)
+        # Footer row inside device card: Service status dot + TR | EN switch
+        foot_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.daemon_badge = Gtk.Label(label="", xalign=0.0)
+        self.daemon_badge.set_hexpand(True)
+        foot_row.append(self.daemon_badge)
 
-        for tab_id, key in (
-            ("overview", "nav_dashboard"),
-            ("fans", "nav_fans"),
-            ("aura", "nav_aura"),
-            ("system", "nav_system"),
-        ):
-            btn = Gtk.Button()
-            btn.add_css_class("nav-tab")
-            self._bind_text(btn, key, "set_label")
-            btn.connect("clicked", lambda _b, t=tab_id: self._switch_tab(t))
-            nav_rail.append(btn)
-            self._nav_buttons[tab_id] = btn
-
-        header.set_title_widget(nav_rail)
-
-        # Right cluster: TR | EN instant toggle
         lang_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         lang_box.add_css_class("lang-box")
         lang_box.set_valign(Gtk.Align.CENTER)
@@ -199,11 +260,35 @@ class AsusControlWindow(Adw.ApplicationWindow):
         (self.btn_lang_tr if i18n.lang == "tr" else self.btn_lang_en).add_css_class("active")
         lang_box.append(self.btn_lang_tr)
         lang_box.append(self.btn_lang_en)
-        header.pack_end(lang_box)
+        foot_row.append(lang_box)
 
-        root.append(header)
+        dev_card.append(foot_row)
+        sidebar.append(dev_card)
+        shell.append(sidebar)
 
-        # Main full-viewport stack container
+        # 2. Right Content Workspace (Top Window Bar + Full-Bleed Page Stack)
+        right_pane = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        right_pane.set_hexpand(True)
+        right_pane.set_vexpand(True)
+
+        header = Adw.HeaderBar()
+        header.add_css_class("vane-content-header")
+        header.set_show_title(True)
+
+        self.page_title_lbl = Gtk.Label(label="", xalign=0.0)
+        self.page_title_lbl.add_css_class("page-header-title")
+        header.pack_start(self.page_title_lbl)
+        header.set_title_widget(Gtk.Box())
+
+        self.cpu_badge_hdr = Gtk.Label(
+            label=self.device_info.get("cpu_model", "").replace("with Radeon Graphics", "").strip()
+        )
+        self.cpu_badge_hdr.add_css_class("model-badge")
+        if self.cpu_badge_hdr.get_text():
+            header.pack_end(self.cpu_badge_hdr)
+
+        right_pane.append(header)
+
         self.stack = Gtk.Stack()
         self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
         self.stack.set_transition_duration(130)
@@ -215,12 +300,12 @@ class AsusControlWindow(Adw.ApplicationWindow):
         self.stack.add_named(self._wrap_scroll(self._build_aura_page()), "aura")
         self.stack.add_named(self._wrap_scroll(self._build_system_page()), "system")
 
-        root.append(self.stack)
+        right_pane.append(self.stack)
+        shell.append(right_pane)
         self._switch_tab("overview")
 
     @staticmethod
     def _wrap_scroll(child: Gtk.Widget) -> Gtk.ScrolledWindow:
-        """Full-bleed responsive scroll container without horizontal clamping."""
         sc = Gtk.ScrolledWindow()
         sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         sc.set_vexpand(True)
@@ -230,23 +315,31 @@ class AsusControlWindow(Adw.ApplicationWindow):
         sc.set_child(child)
         return sc
 
+    def _update_page_header_title(self) -> None:
+        _btn, _ic, key = self._nav_buttons[self._active_tab_id]
+        self.page_title_lbl.set_text(i18n.t(key))
+
     def _switch_tab(self, tab_id: str) -> None:
+        self._active_tab_id = tab_id
         self.stack.set_visible_child_name(tab_id)
-        for k, btn in self._nav_buttons.items():
+        for k, (btn, ic, _key) in self._nav_buttons.items():
             if k == tab_id:
                 btn.add_css_class("active")
+                ic.set_accent((0.98, 0.45, 0.09))
             else:
                 btn.remove_css_class("active")
+                ic.set_accent((0.56, 0.61, 0.72))
+        self._update_page_header_title()
 
     # ------------------------------------------------------------------
-    # Page 1: Overview (Genel Bakış — Full-Window Bento Dashboard)
+    # Page 1: Overview (Genel Bakış — Sparklines + Visual Mode Schematics)
     # ------------------------------------------------------------------
     def _build_overview_page(self) -> Gtk.Widget:
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        page.set_margin_top(16)
+        page.set_margin_top(14)
         page.set_margin_bottom(18)
-        page.set_margin_start(20)
-        page.set_margin_end(20)
+        page.set_margin_start(18)
+        page.set_margin_end(18)
         page.set_hexpand(True)
         page.set_vexpand(True)
 
@@ -256,28 +349,40 @@ class AsusControlWindow(Adw.ApplicationWindow):
         self.offline_banner.set_visible(False)
         page.append(self.offline_banner)
 
-        # 1. Live Telemetry 4-card strip
+        # 1. Live 60s Sparkline Telemetry Strip (4 modules)
         telem_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         telem_row.set_homogeneous(True)
         telem_row.set_hexpand(True)
 
         self.gauge_cpu_temp = TelemetryArcCard(
-            i18n.t("cpu_temp"), max_value=100.0, accent_rgb=(0.22, 0.74, 0.97)
+            i18n.t("cpu_temp"),
+            max_value=100.0,
+            accent_rgb=(0.22, 0.74, 0.97),
+            icon_name="cpu_chip",
         )
         self._bind_text(self.gauge_cpu_temp, "cpu_temp", "set_title")
 
         self.gauge_gpu_temp = TelemetryArcCard(
-            i18n.t("gpu_temp"), max_value=100.0, accent_rgb=(0.06, 0.73, 0.51)
+            i18n.t("gpu_temp"),
+            max_value=100.0,
+            accent_rgb=(0.06, 0.73, 0.51),
+            icon_name="gpu_card",
         )
         self._bind_text(self.gauge_gpu_temp, "gpu_temp", "set_title")
 
         self.gauge_cpu_fan = TelemetryArcCard(
-            i18n.t("cpu_fan"), max_value=6200.0, accent_rgb=(0.98, 0.45, 0.09)
+            i18n.t("cpu_fan"),
+            max_value=6200.0,
+            accent_rgb=(0.98, 0.45, 0.09),
+            icon_name="fan_turbine",
         )
         self._bind_text(self.gauge_cpu_fan, "cpu_fan", "set_title")
 
         self.gauge_gpu_fan = TelemetryArcCard(
-            i18n.t("gpu_fan"), max_value=6400.0, accent_rgb=(0.66, 0.33, 0.97)
+            i18n.t("gpu_fan"),
+            max_value=6400.0,
+            accent_rgb=(0.66, 0.33, 0.97),
+            icon_name="fan_turbine",
         )
         self._bind_text(self.gauge_gpu_fan, "gpu_fan", "set_title")
 
@@ -290,15 +395,20 @@ class AsusControlWindow(Adw.ApplicationWindow):
             telem_row.append(g)
         page.append(telem_row)
 
-        # 2. Performance & Cooling Profile Section (vexpand=True)
+        # 2. Performance & Cooling Profile Section (with Mini Curve Visuals!)
         prof_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         prof_card.add_css_class("surface-card")
         prof_card.set_hexpand(True)
         prof_card.set_vexpand(True)
 
-        prof_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        prof_titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        prof_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        prof_hdr.append(
+            VectorIcon("fan_turbine", size=32, accent_rgb=(0.98, 0.45, 0.09), badge=True)
+        )
+
+        prof_titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
         prof_titles.set_hexpand(True)
+        prof_titles.set_valign(Gtk.Align.CENTER)
         lbl_p_eye = self._bind_text(Gtk.Label(xalign=0.0), "sec_power_profile")
         lbl_p_eye.add_css_class("section-eyebrow")
         lbl_p_sub = self._bind_text(Gtk.Label(xalign=0.0), "sec_power_sub")
@@ -324,44 +434,51 @@ class AsusControlWindow(Adw.ApplicationWindow):
         prof_grid.set_hexpand(True)
         prof_grid.set_vexpand(True)
 
-        for prof_id, title_k, desc_k in (
-            ("quiet", "profile_quiet", "profile_quiet_desc"),
-            ("balanced", "profile_balanced", "profile_balanced_desc"),
-            ("performance", "profile_performance", "profile_performance_desc"),
+        for prof_id, icon_n, bars, title_k, desc_k in (
+            ("quiet", "mode_silent", 2, "profile_quiet", "profile_quiet_desc"),
+            ("balanced", "mode_balanced", 3, "profile_balanced", "profile_balanced_desc"),
+            ("performance", "mode_turbo", 5, "profile_performance", "profile_performance_desc"),
         ):
+            accent = PROFILE_ACCENTS[prof_id]
             btn = Gtk.Button()
             btn.add_css_class("mode-card")
             btn.set_vexpand(True)
-            inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-            inner.set_valign(Gtk.Align.CENTER)
 
-            top_r = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            inner.set_vexpand(True)
+
+            top_r = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=9)
+            top_r.append(VectorIcon(icon_n, size=32, accent_rgb=accent, badge=True))
+
             t_lbl = self._bind_text(Gtk.Label(xalign=0.0), title_k)
             t_lbl.add_css_class("card-title")
             t_lbl.set_hexpand(True)
+            top_r.append(t_lbl)
 
             c_badge = self._bind_text(Gtk.Label(), "fan_custom_active")
             c_badge.add_css_class("curve-badge")
             c_badge.set_visible(False)
-
-            top_r.append(t_lbl)
             top_r.append(c_badge)
 
             d_lbl = self._bind_text(Gtk.Label(xalign=0.0), desc_k)
             d_lbl.add_css_class("card-desc")
             d_lbl.set_wrap(True)
+            d_lbl.set_vexpand(True)
+
+            mini_vis = ProfileMiniVisual(prof_id, accent_rgb=accent, power_bars=bars)
 
             inner.append(top_r)
             inner.append(d_lbl)
+            inner.append(mini_vis)
             btn.set_child(inner)
             btn.connect("clicked", lambda _b, p=prof_id: self._on_select_profile(p))
             prof_grid.append(btn)
-            self._profile_cards[prof_id] = (btn, c_badge)
+            self._profile_cards[prof_id] = (btn, c_badge, mini_vis)
 
         prof_card.append(prof_grid)
         page.append(prof_card)
 
-        # 3. GPU Routing Section (vexpand=True, auto-hidden on iGPU-only ultrabooks)
+        # 3. GPU Routing Section (with Visual Block Schematics!)
         caps = self.device_info.get("capabilities") or {}
         has_dgpu_ctrl = bool(caps.get("gpu_mux") or caps.get("dgpu_eco"))
 
@@ -371,14 +488,20 @@ class AsusControlWindow(Adw.ApplicationWindow):
         gpu_card.set_vexpand(True)
         gpu_card.set_visible(has_dgpu_ctrl)
 
-        gpu_titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        gpu_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        gpu_hdr.append(
+            VectorIcon("gpu_card", size=32, accent_rgb=(0.22, 0.74, 0.97), badge=True)
+        )
+        gpu_titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        gpu_titles.set_valign(Gtk.Align.CENTER)
         g_eye = self._bind_text(Gtk.Label(xalign=0.0), "sec_gpu_mode")
         g_eye.add_css_class("section-eyebrow")
         g_sub = self._bind_text(Gtk.Label(xalign=0.0), "sec_gpu_sub")
         g_sub.add_css_class("section-sub")
         gpu_titles.append(g_eye)
         gpu_titles.append(g_sub)
-        gpu_card.append(gpu_titles)
+        gpu_hdr.append(gpu_titles)
+        gpu_card.append(gpu_hdr)
 
         gpu_grid = self._create_gpu_mode_row(self._gpu_cards_ov)
         gpu_grid.set_vexpand(True)
@@ -391,28 +514,32 @@ class AsusControlWindow(Adw.ApplicationWindow):
         gpu_card.append(self.gpu_banner_ov)
         page.append(gpu_card)
 
-        # 4. Bottom 2-column Bento row: Quick Aura (with personal swatches!) + Battery/Display
+        # 4. Bottom 2-Column Bento Row: Quick Aura + Battery/Display
         bottom_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
         bottom_row.set_homogeneous(True)
         bottom_row.set_hexpand(True)
         bottom_row.set_vexpand(True)
 
         # Left: Quick Aura card
-        qa_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        qa_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=11)
         qa_card.add_css_class("surface-card")
         qa_card.set_vexpand(True)
 
-        qa_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        qa_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=9)
+        qa_hdr.append(
+            VectorIcon("keyboard", size=30, accent_rgb=(0.66, 0.33, 0.97), badge=True)
+        )
         qa_eye = self._bind_text(Gtk.Label(xalign=0.0), "sec_aura")
         qa_eye.add_css_class("section-eyebrow")
         qa_eye.set_hexpand(True)
         qa_chip = Gtk.Label(label="Fn + F4")
         qa_chip.add_css_class("hotkey-chip")
+        qa_chip.set_valign(Gtk.Align.CENTER)
         qa_hdr.append(qa_eye)
         qa_hdr.append(qa_chip)
         qa_card.append(qa_hdr)
 
-        b_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        b_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=7)
         b_row.set_homogeneous(True)
         for lvl in range(4):
             btn = self._bind_text(Gtk.Button(), f"bright_{lvl}", "set_label")
@@ -422,7 +549,7 @@ class AsusControlWindow(Adw.ApplicationWindow):
             self._bright_btns_ov[lvl] = btn
         qa_card.append(b_row)
 
-        m_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        m_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=7)
         m_row.set_homogeneous(True)
         for m_idx, m_key in AURA_MODES:
             btn = self._bind_text(Gtk.Button(), m_key, "set_label")
@@ -432,7 +559,6 @@ class AsusControlWindow(Adw.ApplicationWindow):
             self._aura_btns_ov[m_idx] = btn
         qa_card.append(m_row)
 
-        # Quick personal palette strip on Overview too!
         self.ov_palette_box = Gtk.FlowBox()
         self.ov_palette_box.set_selection_mode(Gtk.SelectionMode.NONE)
         self.ov_palette_box.set_max_children_per_line(14)
@@ -441,17 +567,21 @@ class AsusControlWindow(Adw.ApplicationWindow):
         self.ov_palette_box.set_halign(Gtk.Align.START)
         self.ov_palette_box.set_valign(Gtk.Align.CENTER)
         qa_card.append(self.ov_palette_box)
-
         bottom_row.append(qa_card)
 
-        # Right: Battery Limit & Panel Overdrive
-        bd_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        # Right: Battery Health & Display Overdrive
+        bd_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=11)
         bd_card.add_css_class("surface-card")
         bd_card.set_vexpand(True)
 
+        bd_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=9)
+        bd_hdr.append(
+            VectorIcon("battery_shield", size=30, accent_rgb=(0.06, 0.73, 0.51), badge=True)
+        )
         bd_eye = self._bind_text(Gtk.Label(xalign=0.0), "sec_battery")
         bd_eye.add_css_class("section-eyebrow")
-        bd_card.append(bd_eye)
+        bd_hdr.append(bd_eye)
+        bd_card.append(bd_hdr)
 
         bat_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         bat_row.set_homogeneous(True)
@@ -466,7 +596,10 @@ class AsusControlWindow(Adw.ApplicationWindow):
         od_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         od_row.set_vexpand(True)
         od_row.set_valign(Gtk.Align.CENTER)
-        od_lbl_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        od_row.append(
+            VectorIcon("display_od", size=28, accent_rgb=(0.98, 0.45, 0.09), badge=True)
+        )
+        od_lbl_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
         od_lbl_box.set_hexpand(True)
         od_t = self._bind_text(Gtk.Label(xalign=0.0), "panel_od")
         od_t.add_css_class("card-title")
@@ -491,23 +624,36 @@ class AsusControlWindow(Adw.ApplicationWindow):
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         row.set_homogeneous(True)
         row.set_hexpand(True)
-        for g_id, t_key, d_key in (
-            ("eco", "gpu_eco", "gpu_eco_desc"),
-            ("hybrid", "gpu_hybrid", "gpu_hybrid_desc"),
-            ("ultimate", "gpu_ultimate", "gpu_ultimate_desc"),
+        for g_id, icon_n, t_key, d_key in (
+            ("eco", "gpu_eco", "gpu_eco", "gpu_eco_desc"),
+            ("hybrid", "gpu_hybrid", "gpu_hybrid", "gpu_hybrid_desc"),
+            ("ultimate", "gpu_ultimate", "gpu_ultimate", "gpu_ultimate_desc"),
         ):
+            accent = GPU_ACCENTS[g_id]
             btn = Gtk.Button()
             btn.add_css_class("mode-card")
             btn.set_vexpand(True)
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
-            box.set_valign(Gtk.Align.CENTER)
+
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            box.set_vexpand(True)
+
+            top_r = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=9)
+            top_r.append(VectorIcon(icon_n, size=32, accent_rgb=accent, badge=True))
             t_lbl = self._bind_text(Gtk.Label(xalign=0.0), t_key)
             t_lbl.add_css_class("card-title")
+            t_lbl.set_hexpand(True)
+            top_r.append(t_lbl)
+
             d_lbl = self._bind_text(Gtk.Label(xalign=0.0), d_key)
             d_lbl.add_css_class("card-desc")
             d_lbl.set_wrap(True)
-            box.append(t_lbl)
+            d_lbl.set_vexpand(True)
+
+            routing_vis = GpuRoutingVisual(g_id, accent_rgb=accent)
+
+            box.append(top_r)
             box.append(d_lbl)
+            box.append(routing_vis)
             btn.set_child(box)
             btn.connect("clicked", lambda _b, m=g_id: self._on_select_gpu_mode(m))
             row.append(btn)
@@ -519,10 +665,10 @@ class AsusControlWindow(Adw.ApplicationWindow):
     # ------------------------------------------------------------------
     def _build_fans_page(self) -> Gtk.Widget:
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        page.set_margin_top(16)
+        page.set_margin_top(14)
         page.set_margin_bottom(18)
-        page.set_margin_start(20)
-        page.set_margin_end(20)
+        page.set_margin_start(18)
+        page.set_margin_end(18)
         page.set_hexpand(True)
         page.set_vexpand(True)
 
@@ -530,10 +676,13 @@ class AsusControlWindow(Adw.ApplicationWindow):
         ctrl_card.add_css_class("surface-card")
         ctrl_card.set_hexpand(True)
 
-        # Row 1: Title + Profile Target Tabs
-        top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        top_row.append(
+            VectorIcon("fan_turbine", size=34, accent_rgb=(0.98, 0.45, 0.09), badge=True)
+        )
+        titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
         titles.set_hexpand(True)
+        titles.set_valign(Gtk.Align.CENTER)
         f_eye = self._bind_text(Gtk.Label(xalign=0.0), "sec_fan_studio")
         f_eye.add_css_class("section-eyebrow")
         f_sub = self._bind_text(Gtk.Label(xalign=0.0), "sec_fan_sub")
@@ -557,7 +706,7 @@ class AsusControlWindow(Adw.ApplicationWindow):
         top_row.append(prof_tabs)
         ctrl_card.append(top_row)
 
-        # Row 2: Crystal-Clear Active Control Authority Banner + Explicit Reset Actions
+        # Active Control Authority Banner + Explicit Reset Actions
         self.fan_authority_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
         self.fan_authority_box.add_css_class("authority-box-factory")
 
@@ -577,13 +726,11 @@ class AsusControlWindow(Adw.ApplicationWindow):
         auth_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         auth_actions.set_valign(Gtk.Align.CENTER)
 
-        # Switch kept synced for quick toggle
         self.sw_fan_custom = Gtk.Switch()
         self.sw_fan_custom.set_valign(Gtk.Align.CENTER)
         self.sw_fan_custom.connect("notify::active", self._on_fan_custom_switch)
         auth_actions.append(self.sw_fan_custom)
 
-        # Action 1: Return to ASUS Motherboard Factory Auto (disables custom override)
         self.btn_return_factory = self._bind_text(
             Gtk.Button(), "fan_return_factory", "set_label"
         )
@@ -592,7 +739,6 @@ class AsusControlWindow(Adw.ApplicationWindow):
         self.btn_return_factory.connect("clicked", self._on_reset_fan_bios)
         auth_actions.append(self.btn_return_factory)
 
-        # Action 2: Reset Graph to Vane's Recommended Calibrated Curve for this mode
         self.btn_reset_recommended = self._bind_text(
             Gtk.Button(), "fan_reset_recommended", "set_label"
         )
@@ -604,7 +750,6 @@ class AsusControlWindow(Adw.ApplicationWindow):
         self.fan_authority_box.append(auth_actions)
         ctrl_card.append(self.fan_authority_box)
 
-        # Row 3: One-click calibrated presets + Explicit Apply
         preset_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         p_lbl = self._bind_text(Gtk.Label(xalign=0.0), "fan_preset_label")
         p_lbl.add_css_class("card-desc")
@@ -633,7 +778,6 @@ class AsusControlWindow(Adw.ApplicationWindow):
         ctrl_card.append(preset_row)
         page.append(ctrl_card)
 
-        # Dual side-by-side Full-Screen Expanding Cairo 8-point Curve Editors
         editors_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
         editors_row.set_homogeneous(True)
         editors_row.set_hexpand(True)
@@ -663,22 +807,25 @@ class AsusControlWindow(Adw.ApplicationWindow):
     # ------------------------------------------------------------------
     def _build_aura_page(self) -> Gtk.Widget:
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        page.set_margin_top(16)
+        page.set_margin_top(14)
         page.set_margin_bottom(18)
-        page.set_margin_start(20)
-        page.set_margin_end(20)
+        page.set_margin_start(18)
+        page.set_margin_end(18)
         page.set_hexpand(True)
         page.set_vexpand(True)
 
-        # Top Full-Viewport Fluid Keyboard Deck Card (vexpand=True!)
         prev_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         prev_card.add_css_class("surface-card")
         prev_card.set_hexpand(True)
         prev_card.set_vexpand(True)
 
-        hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        t_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        hdr.append(
+            VectorIcon("keyboard", size=34, accent_rgb=(0.66, 0.33, 0.97), badge=True)
+        )
+        t_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
         t_box.set_hexpand(True)
+        t_box.set_valign(Gtk.Align.CENTER)
         a_eye = self._bind_text(Gtk.Label(xalign=0.0), "sec_aura")
         a_eye.add_css_class("section-eyebrow")
         a_sub = self._bind_text(Gtk.Label(xalign=0.0), "sec_aura_sub")
@@ -697,12 +844,11 @@ class AsusControlWindow(Adw.ApplicationWindow):
         prev_card.append(self.kbd_preview)
         page.append(prev_card)
 
-        # Bottom 2-Column Studio
         split = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
         split.set_homogeneous(True)
         split.set_hexpand(True)
 
-        # Left card: Effect + Brightness + Speed + Sleep Toggle
+        # Left card: Icon-enhanced Effect Pills + Brightness + Speed + Sleep Toggle
         left_c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=11)
         left_c.add_css_class("surface-card")
 
@@ -713,8 +859,21 @@ class AsusControlWindow(Adw.ApplicationWindow):
         eff_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         eff_row.set_homogeneous(True)
         for m_idx, m_key in AURA_MODES:
-            btn = self._bind_text(Gtk.Button(), m_key, "set_label")
+            btn = Gtk.Button()
             btn.add_css_class("seg-pill")
+            b_inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            b_inner.set_halign(Gtk.Align.CENTER)
+            b_inner.append(
+                VectorIcon(
+                    AURA_ICON_NAMES[m_idx],
+                    size=16,
+                    accent_rgb=(0.90, 0.93, 0.98),
+                    badge=False,
+                )
+            )
+            b_lbl = self._bind_text(Gtk.Label(), m_key)
+            b_inner.append(b_lbl)
+            btn.set_child(b_inner)
             btn.connect("clicked", lambda _b, v=m_idx: self._on_set_aura(mode=v))
             eff_row.append(btn)
             self._aura_btns_full[m_idx] = btn
@@ -767,7 +926,6 @@ class AsusControlWindow(Adw.ApplicationWindow):
         sl_row.append(sl_txt)
         sl_row.append(self.sw_kbd_sleep)
         left_c.append(sl_row)
-
         split.append(left_c)
 
         # Right card: Personal Editable Color Palette + HEX + Live R/G/B Sliders
@@ -793,7 +951,6 @@ class AsusControlWindow(Adw.ApplicationWindow):
         self.btn_remove_swatch.add_css_class("danger-action")
         self.btn_remove_swatch.connect("clicked", self._on_remove_selected_color)
         pal_hdr.append(self.btn_remove_swatch)
-
         right_c.append(pal_hdr)
 
         self.palette_flow = Gtk.FlowBox()
@@ -804,7 +961,6 @@ class AsusControlWindow(Adw.ApplicationWindow):
         self.palette_flow.set_halign(Gtk.Align.START)
         right_c.append(self.palette_flow)
 
-        # Color dialog + #HEX code entry row
         picker_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         p_lbl = self._bind_text(Gtk.Label(xalign=0.0), "aura_color")
         p_lbl.add_css_class("card-desc")
@@ -827,8 +983,7 @@ class AsusControlWindow(Adw.ApplicationWindow):
         picker_row.append(self.color_btn)
         right_c.append(picker_row)
 
-        # Live R / G / B Mixing Sliders (0..255)
-        sliders_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        sliders_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
         self.scale_r = self._create_rgb_slider("R", sliders_box)
         self.scale_g = self._create_rgb_slider("G", sliders_box)
         self.scale_b = self._create_rgb_slider("B", sliders_box)
@@ -861,26 +1016,31 @@ class AsusControlWindow(Adw.ApplicationWindow):
     # ------------------------------------------------------------------
     def _build_system_page(self) -> Gtk.Widget:
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        page.set_margin_top(16)
+        page.set_margin_top(14)
         page.set_margin_bottom(18)
-        page.set_margin_start(20)
-        page.set_margin_end(20)
+        page.set_margin_start(18)
+        page.set_margin_end(18)
         page.set_hexpand(True)
         page.set_vexpand(True)
 
-        # Top Full-Width GPU Card (vexpand=True)
         g_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         g_card.add_css_class("surface-card")
         g_card.set_hexpand(True)
         g_card.set_vexpand(True)
 
-        g_hdr = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        g_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        g_hdr.append(
+            VectorIcon("gpu_card", size=34, accent_rgb=(0.22, 0.74, 0.97), badge=True)
+        )
+        g_t_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        g_t_col.set_valign(Gtk.Align.CENTER)
         g_eye = self._bind_text(Gtk.Label(xalign=0.0), "sec_gpu_mode")
         g_eye.add_css_class("section-eyebrow")
         g_sub = self._bind_text(Gtk.Label(xalign=0.0), "sec_gpu_sub")
         g_sub.add_css_class("section-sub")
-        g_hdr.append(g_eye)
-        g_hdr.append(g_sub)
+        g_t_col.append(g_eye)
+        g_t_col.append(g_sub)
+        g_hdr.append(g_t_col)
         g_card.append(g_hdr)
 
         sys_gpu_row = self._create_gpu_mode_row(self._gpu_cards_sys)
@@ -894,22 +1054,21 @@ class AsusControlWindow(Adw.ApplicationWindow):
         g_card.append(self.gpu_banner_sys)
         page.append(g_card)
 
-        # Bottom 2-Column Bento Split (vexpand=True)
         sys_bottom = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
         sys_bottom.set_homogeneous(True)
         sys_bottom.set_hexpand(True)
         sys_bottom.set_vexpand(True)
 
-        # Bottom-Left: Battery Health & Panel Overdrive
         b_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         b_card.add_css_class("surface-card")
         b_card.set_vexpand(True)
 
-        b_eye = self._bind_text(Gtk.Label(xalign=0.0), "sec_battery")
-        b_eye.add_css_class("section-eyebrow")
-        b_card.append(b_eye)
-
-        b_hdr = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        b_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        b_top.append(
+            VectorIcon("battery_shield", size=32, accent_rgb=(0.06, 0.73, 0.51), badge=True)
+        )
+        b_hdr = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        b_hdr.set_valign(Gtk.Align.CENTER)
         bt_lbl = self._bind_text(Gtk.Label(xalign=0.0), "battery_limit")
         bt_lbl.add_css_class("card-title")
         bd_lbl = self._bind_text(Gtk.Label(xalign=0.0), "battery_limit_desc")
@@ -917,7 +1076,8 @@ class AsusControlWindow(Adw.ApplicationWindow):
         bd_lbl.set_wrap(True)
         b_hdr.append(bt_lbl)
         b_hdr.append(bd_lbl)
-        b_card.append(b_hdr)
+        b_top.append(b_hdr)
+        b_card.append(b_top)
 
         b_pills = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         b_pills.set_homogeneous(True)
@@ -932,6 +1092,9 @@ class AsusControlWindow(Adw.ApplicationWindow):
         od_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         od_row.set_vexpand(True)
         od_row.set_valign(Gtk.Align.CENTER)
+        od_row.append(
+            VectorIcon("display_od", size=30, accent_rgb=(0.98, 0.45, 0.09), badge=True)
+        )
         od_txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         od_txt.set_hexpand(True)
         ot = self._bind_text(Gtk.Label(xalign=0.0), "panel_od")
@@ -950,14 +1113,17 @@ class AsusControlWindow(Adw.ApplicationWindow):
         b_card.append(od_row)
         sys_bottom.append(b_card)
 
-        # Bottom-Right: Hotkeys & Wayland OSD Card
         hk_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         hk_card.add_css_class("surface-card")
         hk_card.set_vexpand(True)
 
         hk_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        hk_t_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        hk_top.append(
+            VectorIcon("keyboard", size=32, accent_rgb=(0.22, 0.74, 0.97), badge=True)
+        )
+        hk_t_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
         hk_t_box.set_hexpand(True)
+        hk_t_box.set_valign(Gtk.Align.CENTER)
         hk_t = self._bind_text(Gtk.Label(xalign=0.0), "hotkeys_status")
         hk_t.add_css_class("card-title")
         hk_d = self._bind_text(Gtk.Label(xalign=0.0), "hotkeys_ready")
@@ -1001,7 +1167,6 @@ class AsusControlWindow(Adw.ApplicationWindow):
             return
         self._palette_signature = sig
 
-        # Clear both FlowBoxes cleanly
         for flow in (self.palette_flow, self.ov_palette_box):
             while True:
                 child = flow.get_first_child()
@@ -1020,7 +1185,6 @@ class AsusControlWindow(Adw.ApplicationWindow):
                 f"button.{cls_name} {{ background-color: rgb({sr}, {sg}, {sb}); }}"
             )
 
-            # Aura tab swatch (Left-click selects, Right-click removes!)
             s_btn = Gtk.Button()
             s_btn.set_tooltip_text(f"{hex_str}  ({sr}, {sg}, {sb})")
             s_btn.add_css_class("swatch-btn")
@@ -1041,7 +1205,6 @@ class AsusControlWindow(Adw.ApplicationWindow):
             self.palette_flow.append(s_btn)
             self._swatch_btns_aura.append((s_btn, (sr, sg, sb)))
 
-            # Overview quick swatch
             ov_btn = Gtk.Button()
             ov_btn.set_tooltip_text(hex_str)
             ov_btn.add_css_class("swatch-btn")
@@ -1098,7 +1261,6 @@ class AsusControlWindow(Adw.ApplicationWindow):
     def _sync_ui_from_state(self) -> None:
         self._updating_ui = True
         try:
-            # Daemon status badge
             self.daemon_badge.remove_css_class("status-pill-ok")
             self.daemon_badge.remove_css_class("status-pill-warn")
             if self.daemon_online:
@@ -1113,7 +1275,6 @@ class AsusControlWindow(Adw.ApplicationWindow):
                 )
                 self.offline_banner.set_visible(True)
 
-            # Full-speed fan button & Profile cards
             if self.full_fan_active:
                 self.btn_full_fan.set_label(i18n.t("full_fan_active"))
                 self.btn_full_fan.add_css_class("active")
@@ -1121,15 +1282,16 @@ class AsusControlWindow(Adw.ApplicationWindow):
                 self.btn_full_fan.set_label(i18n.t("full_fan_btn"))
                 self.btn_full_fan.remove_css_class("active")
 
-            for p_id, (btn, c_badge) in self._profile_cards.items():
+            for p_id, (btn, c_badge, mini_vis) in self._profile_cards.items():
                 for cls in ("active-quiet", "active-balanced", "active-performance"):
                     btn.remove_css_class(cls)
                 if p_id == self.config.profile:
                     btn.add_css_class(f"active-{p_id}")
                 fc_obj = self.config.fan_curves.get(p_id)
-                c_badge.set_visible(bool(fc_obj and fc_obj.enabled))
+                if fc_obj:
+                    c_badge.set_visible(bool(fc_obj.enabled))
+                    mini_vis.set_curve_points(fc_obj.cpu)
 
-            # GPU cards
             active_gpu = self.config.desired_gpu_mode or self.gpu_status.get("mode", "hybrid")
             for reg in (self._gpu_cards_ov, self._gpu_cards_sys):
                 for g_id, btn in reg.items():
@@ -1154,7 +1316,6 @@ class AsusControlWindow(Adw.ApplicationWindow):
                 else:
                     banner.set_visible(False)
 
-            # Aura buttons, dynamic personal palette & live preview
             self._rebuild_palette_widgets()
             aura = self.config.aura
             for reg in (self._bright_btns_ov, self._bright_btns_aura):
@@ -1209,7 +1370,6 @@ class AsusControlWindow(Adw.ApplicationWindow):
                 aura.brightness, aura.mode, aura.red, aura.green, aura.blue, aura.speed
             )
 
-            # Battery & Panel Overdrive
             for reg in (self._bat_btns_ov, self._bat_btns_sys):
                 for lim, btn in reg.items():
                     if abs(self.config.charge_limit - lim) <= 5:
@@ -1220,7 +1380,6 @@ class AsusControlWindow(Adw.ApplicationWindow):
             self.sw_overdrive_ov.set_active(self.config.panel_overdrive)
             self.sw_overdrive_sys.set_active(self.config.panel_overdrive)
 
-            # Fan Curve Studio & Active Control Authority Banner sync
             if self.editing_fan_profile not in PROFILES:
                 self.editing_fan_profile = self.config.profile
             for p_id, btn in self._fan_prof_btns.items():
@@ -1275,6 +1434,8 @@ class AsusControlWindow(Adw.ApplicationWindow):
         dgpu_t = t.get("dgpu_temp")
         igpu_t = float(t.get("igpu_temp", 0.0))
         dgpu_w = t.get("dgpu_power_w")
+
+        self.brand_emblem.set_fan_rpm(max(cpu_rpm, gpu_rpm))
 
         cpu_accent = (
             (0.96, 0.25, 0.37)
@@ -1334,7 +1495,7 @@ class AsusControlWindow(Adw.ApplicationWindow):
         self.gpu_curve_editor.update_live_telemetry(eff_gpu_t, gpu_rpm)
 
     # ------------------------------------------------------------------
-    # Telemetry Polling Lifecycle (0% CPU when window is hidden!)
+    # Telemetry Polling Lifecycle
     # ------------------------------------------------------------------
     def _on_window_map(self, *_args: object) -> None:
         self.refresh_full_state()
@@ -1474,7 +1635,6 @@ class AsusControlWindow(Adw.ApplicationWindow):
         if (r, g, b) == (self.config.aura.red, self.config.aura.green, self.config.aura.blue):
             return
 
-        # Update local preview & hex readout immediately, debounce hardware WMI write by 60ms
         self.config.aura.red = r
         self.config.aura.green = g
         self.config.aura.blue = b
@@ -1555,12 +1715,10 @@ class AsusControlWindow(Adw.ApplicationWindow):
         self._commit_fan_curves(activate_profile=True)
 
     def _on_reset_fan_recommended(self, *_args: object) -> None:
-        """Reset selected mode's curve to Vane's calibrated ideal preset for that mode."""
         rec_preset_id = DEFAULT_PROFILE_PRESET.get(self.editing_fan_profile, "ac_balanced")
         self._load_fan_preset(rec_preset_id)
 
     def _on_curve_dragged(self) -> None:
-        """Auto-enable custom fan curve and apply immediately on drag release."""
         if self._updating_ui:
             return
         prof = self.editing_fan_profile
@@ -1602,7 +1760,6 @@ class AsusControlWindow(Adw.ApplicationWindow):
         )
 
     def _on_reset_fan_bios(self, *_args: object) -> None:
-        """Disable custom curve override and return fan control to motherboard BIOS auto."""
         self.full_fan_active = False
         prof = self.editing_fan_profile
         self.config.fan_curves[prof].enabled = False
