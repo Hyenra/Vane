@@ -1,50 +1,42 @@
 pub mod config;
+pub mod daemon_client;
 pub mod hardware;
+pub mod ipc;
 
-use config::{load_config, save_config, AppConfig, ProfileFanCurveRecord};
-use hardware::battery::{get_charge_limit, set_charge_limit};
+use config::{load_config, save_config, AppConfig, ProfileFanCurveRecord, WindowState};
+use daemon_client::{send_request, spawn_event_subscriber};
+use hardware::battery::get_charge_limit;
 use hardware::dmi::{read_device_info, DeviceInfo};
-use hardware::fan_curve::{
-    apply_fan_curves, read_fan_curves, reset_fan_curves_to_factory, FanCurveState, FanPoint,
-};
-use hardware::gpu::{
-    cancel_pending_gpu_mode, read_gpu_state, set_gpu_mode, set_panel_overdrive, GpuState,
-};
-use hardware::hotkeys::{probe_hotkey_status, spawn_hotkey_listener, HotkeyListenerStatus};
-use hardware::keyboard::{
-    read_keyboard_state, set_brightness, set_rgb_mode, set_rgb_state, KeyboardState,
-};
-use hardware::power_limits::{
-    apply_power_limits, read_power_limits, reset_power_limits_to_defaults, set_boot_sound,
-    set_cpu_boost, PowerLimitsState,
-};
-use hardware::profiles::{cycle_profile, get_active_profile, set_active_profile};
+use hardware::fan_curve::{default_curves_for_profile, read_fan_curves, FanCurveState, FanPoint};
+use hardware::gpu::{read_gpu_state, GpuState};
+use hardware::hotkeys::HotkeyListenerStatus;
+use hardware::keyboard::{read_keyboard_state, KeyboardState};
+use hardware::power_limits::{read_power_limits, PowerLimitsState};
+use hardware::profiles::get_active_profile;
 use hardware::sensors::{is_on_ac, read_telemetry, TelemetrySnapshot};
 use hardware::shortcuts::{get_shortcut_profile, ShortcutProfile};
-use hardware::{check_permissions, detect_capabilities, HardwareCapabilities, PermissionStatus};
+use hardware::{detect_capabilities, HardwareCapabilities};
+use ipc::{DaemonEvent, DaemonRequest, DaemonResponse};
 
 use serde::Serialize;
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Mutex;
 use tauri::async_runtime::spawn_blocking;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WindowEvent};
 
 pub struct AppState {
     pub config: Mutex<AppConfig>,
-    pub hotkey_status: Arc<Mutex<HotkeyListenerStatus>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemBootstrap {
+    pub daemon_online: bool,
     pub device: DeviceInfo,
     pub capabilities: HardwareCapabilities,
-    pub permissions: PermissionStatus,
     pub hotkey_listener: HotkeyListenerStatus,
     pub shortcuts: ShortcutProfile,
     pub config: AppConfig,
@@ -79,7 +71,7 @@ fn current_exe_string() -> String {
     std::env::current_exe()
         .ok()
         .and_then(|p| p.to_str().map(|s| s.to_string()))
-        .unwrap_or_else(|| "vane".to_string())
+        .unwrap_or_else(|| "/usr/local/bin/vane".to_string())
 }
 
 fn autostart_file_path() -> PathBuf {
@@ -100,19 +92,13 @@ fn set_autostart_file(enabled: bool) -> Result<bool, String> {
             fs::create_dir_all(parent).map_err(|e| format!("Failed to create autostart dir: {e}"))?;
         }
         let exe = current_exe_string();
-        let icon = dirs::data_local_dir()
-            .map(|d| d.join("icons/hicolor/256x256/apps/vane.png"))
-            .filter(|p| p.exists())
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|| "vane".into());
-
         let content = format!(
             "[Desktop Entry]\n\
              Type=Application\n\
              Name=Vane\n\
              Comment=ASUS Linux Hardware Control Center (Background Tray & Hotkeys)\n\
              Exec={exe} --minimized\n\
-             Icon={icon}\n\
+             Icon=vane\n\
              Terminal=false\n\
              X-GNOME-Autostart-enabled=true\n\
              StartupWMClass=vane\n"
@@ -127,25 +113,65 @@ fn set_autostart_file(enabled: bool) -> Result<bool, String> {
     }
 }
 
-fn apply_saved_curve_for_profile(cfg: &AppConfig, profile: &str) {
+fn apply_saved_curve_via_daemon(cfg: &AppConfig, profile: &str) {
     if let Some(rec) = cfg.saved_fan_curves.get(profile) {
         if rec.enabled {
-            let _ = apply_fan_curves(Some(&rec.cpu), Some(&rec.gpu));
+            let _ = send_request(&DaemonRequest::ApplyFanCurve {
+                profile: profile.to_string(),
+                cpu_points: Some(rec.cpu.clone()),
+                gpu_points: Some(rec.gpu.clone()),
+            });
         } else {
-            let _ = reset_fan_curves_to_factory();
+            let _ = send_request(&DaemonRequest::ResetFanCurve);
         }
     }
 }
 
 #[tauri::command]
 async fn get_system_bootstrap(state: State<'_, AppState>) -> Result<SystemBootstrap, String> {
-    let mut cfg = state.config.lock().unwrap().clone();
-    let hk_status = state.hotkey_status.lock().unwrap().clone();
+    let cfg = state.config.lock().unwrap().clone();
 
-    let (boot, clear_pending) = spawn_blocking(move || {
+    spawn_blocking(move || {
+        let autostart_enabled = is_autostart_enabled();
+        let sys_locale = detect_system_locale();
+
+        let daemon_req = DaemonRequest::GetHardwareSnapshot {
+            gpu_optimized: cfg.gpu_optimized,
+            kbd_mode: cfg.kbd_mode,
+            kbd_speed: cfg.kbd_speed,
+            kbd_rgb: cfg.kbd_rgb,
+            kbd_state: cfg.kbd_state,
+        };
+
+        if let Ok(DaemonResponse::HardwareSnapshot(snap)) = send_request(&daemon_req) {
+            let shortcuts = get_shortcut_profile(&snap.device.series, &current_exe_string());
+            let profile = if cfg.manual_mode {
+                "manual".into()
+            } else {
+                snap.profile
+            };
+            return SystemBootstrap {
+                daemon_online: true,
+                device: snap.device,
+                capabilities: snap.capabilities,
+                hotkey_listener: snap.hotkey_listener,
+                shortcuts,
+                config: cfg,
+                autostart_enabled,
+                system_locale: sys_locale,
+                profile,
+                battery_limit: snap.battery_limit,
+                keyboard: snap.keyboard,
+                gpu: snap.gpu,
+                fan_curves: snap.fan_curves,
+                power_limits: snap.power_limits,
+                telemetry: snap.telemetry,
+            };
+        }
+
+        // Read-only fallback when `vaned` service is offline
         let device = read_device_info();
         let capabilities = detect_capabilities();
-        let permissions = check_permissions();
         let shortcuts = get_shortcut_profile(&device.series, &current_exe_string());
         let hw_profile = get_active_profile();
         let profile = if cfg.manual_mode {
@@ -153,64 +179,37 @@ async fn get_system_bootstrap(state: State<'_, AppState>) -> Result<SystemBootst
         } else {
             hw_profile
         };
-        let battery_limit = get_charge_limit();
-        let keyboard = read_keyboard_state(cfg.kbd_mode, cfg.kbd_speed, cfg.kbd_rgb, cfg.kbd_state);
-        let gpu = read_gpu_state(cfg.gpu_optimized, cfg.pending_gpu_mode.as_deref());
-        let clear_pending = !gpu.pending_reboot && cfg.pending_gpu_mode.is_some();
-        if clear_pending {
-            cfg.pending_gpu_mode = None;
-        }
-        let fan_curves = read_fan_curves();
-        let power_limits = read_power_limits();
-        let telemetry = read_telemetry();
-        let autostart_enabled = is_autostart_enabled();
 
-        (
-            SystemBootstrap {
-                device,
-                capabilities,
-                permissions,
-                hotkey_listener: hk_status,
-                shortcuts,
-                config: cfg,
-                autostart_enabled,
-                system_locale: detect_system_locale(),
-                profile,
-                battery_limit,
-                keyboard,
-                gpu,
-                fan_curves,
-                power_limits,
-                telemetry,
-            },
-            clear_pending,
-        )
+        SystemBootstrap {
+            daemon_online: false,
+            device,
+            capabilities,
+            hotkey_listener: HotkeyListenerStatus::default(),
+            shortcuts,
+            config: cfg.clone(),
+            autostart_enabled,
+            system_locale: sys_locale,
+            profile,
+            battery_limit: get_charge_limit(),
+            keyboard: read_keyboard_state(cfg.kbd_mode, cfg.kbd_speed, cfg.kbd_rgb, cfg.kbd_state),
+            gpu: read_gpu_state(cfg.gpu_optimized),
+            fan_curves: read_fan_curves(),
+            power_limits: read_power_limits(),
+            telemetry: read_telemetry(),
+        }
     })
     .await
-    .map_err(|e| format!("Bootstrap task failed: {e}"))?;
-
-    if clear_pending {
-        if let Ok(mut guard) = state.config.lock() {
-            guard.pending_gpu_mode = None;
-            let _ = save_config(&guard);
-        }
-    }
-
-    Ok(boot)
+    .map_err(|e| format!("Bootstrap task failed: {e}"))
 }
 
 #[tauri::command]
 async fn get_telemetry() -> Result<TelemetrySnapshot, String> {
-    spawn_blocking(read_telemetry)
-        .await
-        .map_err(|e| format!("Telemetry task failed: {e}"))
-}
-
-#[tauri::command]
-async fn cmd_check_permissions() -> Result<PermissionStatus, String> {
-    spawn_blocking(check_permissions)
-        .await
-        .map_err(|e| format!("Permissions check failed: {e}"))
+    spawn_blocking(|| match send_request(&DaemonRequest::GetTelemetry) {
+        Ok(DaemonResponse::Telemetry(t)) => t,
+        _ => read_telemetry(),
+    })
+    .await
+    .map_err(|e| format!("Telemetry task failed: {e}"))
 }
 
 #[tauri::command]
@@ -226,9 +225,13 @@ async fn cmd_set_profile(
         profile.clone()
     };
 
-    let applied_hw = spawn_blocking(move || set_active_profile(&hw_target))
-        .await
-        .map_err(|e| format!("Profile task failed: {e}"))??;
+    let applied_hw = spawn_blocking(move || match send_request(&DaemonRequest::SetProfile { profile: hw_target }) {
+        Ok(DaemonResponse::Profile(p)) => Ok(p),
+        Ok(_) => Err("Unexpected daemon response".into()),
+        Err(e) => Err(e),
+    })
+    .await
+    .map_err(|e| format!("Profile task failed: {e}"))??;
 
     let on_ac_now = spawn_blocking(is_on_ac).await.unwrap_or(true);
 
@@ -252,16 +255,20 @@ async fn cmd_set_profile(
         applied_hw
     };
     let ui_for_curve = ui_profile.clone();
-    let _ = spawn_blocking(move || apply_saved_curve_for_profile(&cfg_clone, &ui_for_curve)).await;
+    let _ = spawn_blocking(move || apply_saved_curve_via_daemon(&cfg_clone, &ui_for_curve)).await;
     let _ = app.emit("profile-changed", &ui_profile);
     Ok(ui_profile)
 }
 
 #[tauri::command]
 async fn cmd_set_battery_limit(limit: u8) -> Result<u8, String> {
-    spawn_blocking(move || set_charge_limit(limit))
-        .await
-        .map_err(|e| format!("Battery limit task failed: {e}"))?
+    spawn_blocking(move || match send_request(&DaemonRequest::SetBatteryLimit { limit }) {
+        Ok(DaemonResponse::BatteryLimit(val)) => Ok(val),
+        Ok(_) => Err("Unexpected daemon response".into()),
+        Err(e) => Err(e),
+    })
+    .await
+    .map_err(|e| format!("Battery limit task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -270,7 +277,11 @@ async fn cmd_set_keyboard_brightness(
     state: State<'_, AppState>,
 ) -> Result<u8, String> {
     let (applied, on_ac_now) = spawn_blocking(move || {
-        let a = set_brightness(level)?;
+        let a = match send_request(&DaemonRequest::SetKeyboardBrightness { level }) {
+            Ok(DaemonResponse::Brightness(val)) => Ok(val),
+            Ok(_) => Err("Unexpected daemon response".to_string()),
+            Err(e) => Err(e),
+        }?;
         Ok::<(u8, bool), String>((a, is_on_ac()))
     })
     .await
@@ -297,9 +308,18 @@ async fn cmd_set_keyboard_rgb(
     speed: u8,
     state: State<'_, AppState>,
 ) -> Result<KeyboardState, String> {
-    spawn_blocking(move || set_rgb_mode(mode, red, green, blue, speed))
-        .await
-        .map_err(|e| format!("RGB task failed: {e}"))??;
+    spawn_blocking(move || {
+        send_request(&DaemonRequest::SetKeyboardRgb {
+            mode,
+            red,
+            green,
+            blue,
+            speed,
+        })
+        .map(|_| ())
+    })
+    .await
+    .map_err(|e| format!("RGB task failed: {e}"))??;
 
     let (m, sp, rgb, st_arr) = {
         let mut cfg = state.config.lock().unwrap();
@@ -323,9 +343,17 @@ async fn cmd_set_keyboard_state(
     shutdown: bool,
     state: State<'_, AppState>,
 ) -> Result<KeyboardState, String> {
-    spawn_blocking(move || set_rgb_state(boot, awake, sleep, shutdown))
-        .await
-        .map_err(|e| format!("Keyboard state task failed: {e}"))??;
+    spawn_blocking(move || {
+        send_request(&DaemonRequest::SetKeyboardState {
+            boot,
+            awake,
+            sleep,
+            shutdown,
+        })
+        .map(|_| ())
+    })
+    .await
+    .map_err(|e| format!("Keyboard state task failed: {e}"))??;
 
     let (m, sp, rgb, st_arr) = {
         let mut cfg = state.config.lock().unwrap();
@@ -341,15 +369,18 @@ async fn cmd_set_keyboard_state(
 
 #[tauri::command]
 async fn cmd_set_gpu_mode(mode: String, state: State<'_, AppState>) -> Result<GpuState, String> {
-    let opt_cur = state.config.lock().unwrap().gpu_optimized;
-    let (gpu_state, opt_flag, pending_mode) =
-        spawn_blocking(move || set_gpu_mode(&mode, opt_cur))
-            .await
-            .map_err(|e| format!("GPU mode task failed: {e}"))??;
+    let (gpu_state, opt_flag) = spawn_blocking(move || {
+        match send_request(&DaemonRequest::SetGpuMode { mode }) {
+            Ok(DaemonResponse::Gpu { state, optimized }) => Ok((state, optimized)),
+            Ok(_) => Err("Unexpected daemon response".to_string()),
+            Err(e) => Err(e),
+        }
+    })
+    .await
+    .map_err(|e| format!("GPU mode task failed: {e}"))??;
 
     let mut cfg = state.config.lock().unwrap();
     cfg.gpu_optimized = opt_flag;
-    cfg.pending_gpu_mode = pending_mode;
     let _ = save_config(&cfg);
     Ok(gpu_state)
 }
@@ -357,34 +388,37 @@ async fn cmd_set_gpu_mode(mode: String, state: State<'_, AppState>) -> Result<Gp
 #[tauri::command]
 async fn cmd_cancel_pending_gpu(state: State<'_, AppState>) -> Result<GpuState, String> {
     let opt_cur = state.config.lock().unwrap().gpu_optimized;
-    let gpu_state = spawn_blocking(move || cancel_pending_gpu_mode(opt_cur))
-        .await
-        .map_err(|e| format!("GPU cancel task failed: {e}"))??;
-
-    let mut cfg = state.config.lock().unwrap();
-    cfg.pending_gpu_mode = None;
-    let _ = save_config(&cfg);
-    Ok(gpu_state)
+    spawn_blocking(move || {
+        match send_request(&DaemonRequest::CancelPendingGpu {
+            gpu_optimized: opt_cur,
+        }) {
+            Ok(DaemonResponse::Gpu { state, .. }) => Ok(state),
+            Ok(_) => Err("Unexpected daemon response".to_string()),
+            Err(e) => Err(e),
+        }
+    })
+    .await
+    .map_err(|e| format!("GPU cancel task failed: {e}"))?
 }
 
 #[tauri::command]
 async fn cmd_reboot_system() -> Result<(), String> {
-    spawn_blocking(|| {
-        Command::new("systemctl")
-            .arg("reboot")
-            .spawn()
-            .map_err(|e| format!("Failed to trigger system reboot: {e}"))?;
-        Ok(())
-    })
-    .await
-    .map_err(|e| format!("Reboot task failed: {e}"))?
+    spawn_blocking(|| send_request(&DaemonRequest::RebootSystem).map(|_| ()))
+        .await
+        .map_err(|e| format!("Reboot task failed: {e}"))?
 }
 
 #[tauri::command]
 async fn cmd_set_panel_overdrive(enabled: bool) -> Result<bool, String> {
-    spawn_blocking(move || set_panel_overdrive(enabled))
-        .await
-        .map_err(|e| format!("Panel overdrive task failed: {e}"))?
+    spawn_blocking(move || {
+        match send_request(&DaemonRequest::SetPanelOverdrive { enabled }) {
+            Ok(DaemonResponse::BoolVal(v)) => Ok(v),
+            Ok(_) => Err("Unexpected daemon response".to_string()),
+            Err(e) => Err(e),
+        }
+    })
+    .await
+    .map_err(|e| format!("Panel overdrive task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -396,7 +430,17 @@ async fn cmd_apply_power_limits(
     nv_temp_target: Option<u32>,
 ) -> Result<PowerLimitsState, String> {
     spawn_blocking(move || {
-        apply_power_limits(pl1_spl, pl2_sppt, pl3_fppt, nv_dynamic_boost, nv_temp_target)
+        match send_request(&DaemonRequest::SetPowerLimits {
+            pl1_spl,
+            pl2_sppt,
+            pl3_fppt,
+            nv_dynamic_boost,
+            nv_temp_target,
+        }) {
+            Ok(DaemonResponse::PowerLimits(st)) => Ok(st),
+            Ok(_) => Err("Unexpected daemon response".to_string()),
+            Err(e) => Err(e),
+        }
     })
     .await
     .map_err(|e| format!("Power limits task failed: {e}"))?
@@ -404,23 +448,35 @@ async fn cmd_apply_power_limits(
 
 #[tauri::command]
 async fn cmd_reset_power_limits() -> Result<PowerLimitsState, String> {
-    spawn_blocking(reset_power_limits_to_defaults)
-        .await
-        .map_err(|e| format!("Power reset task failed: {e}"))?
+    spawn_blocking(|| match send_request(&DaemonRequest::ResetPowerLimits) {
+        Ok(DaemonResponse::PowerLimits(st)) => Ok(st),
+        Ok(_) => Err("Unexpected daemon response".to_string()),
+        Err(e) => Err(e),
+    })
+    .await
+    .map_err(|e| format!("Power reset task failed: {e}"))?
 }
 
 #[tauri::command]
 async fn cmd_set_cpu_boost(enabled: bool) -> Result<bool, String> {
-    spawn_blocking(move || set_cpu_boost(enabled))
-        .await
-        .map_err(|e| format!("CPU boost task failed: {e}"))?
+    spawn_blocking(move || match send_request(&DaemonRequest::SetCpuBoost { enabled }) {
+        Ok(DaemonResponse::BoolVal(v)) => Ok(v),
+        Ok(_) => Err("Unexpected daemon response".to_string()),
+        Err(e) => Err(e),
+    })
+    .await
+    .map_err(|e| format!("CPU boost task failed: {e}"))?
 }
 
 #[tauri::command]
 async fn cmd_set_boot_sound(enabled: bool) -> Result<bool, String> {
-    spawn_blocking(move || set_boot_sound(enabled))
-        .await
-        .map_err(|e| format!("Boot sound task failed: {e}"))?
+    spawn_blocking(move || match send_request(&DaemonRequest::SetBootSound { enabled }) {
+        Ok(DaemonResponse::BoolVal(v)) => Ok(v),
+        Ok(_) => Err("Unexpected daemon response".to_string()),
+        Err(e) => Err(e),
+    })
+    .await
+    .map_err(|e| format!("Boot sound task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -431,17 +487,17 @@ async fn cmd_apply_fan_curves(
     gpu_points: Option<Vec<FanPoint>>,
     state: State<'_, AppState>,
 ) -> Result<FanCurveState, String> {
-    let prof_for_hw = profile.clone();
+    let prof_req = profile.clone();
     let result = spawn_blocking(move || {
-        let hw_target = if prof_for_hw == "manual" {
-            "performance"
-        } else {
-            prof_for_hw.as_str()
-        };
-        if get_active_profile() != hw_target {
-            set_active_profile(hw_target)?;
+        match send_request(&DaemonRequest::ApplyFanCurve {
+            profile: prof_req,
+            cpu_points,
+            gpu_points,
+        }) {
+            Ok(DaemonResponse::FanCurve(fc)) => Ok(fc),
+            Ok(_) => Err("Unexpected daemon response".to_string()),
+            Err(e) => Err(e),
         }
-        apply_fan_curves(cpu_points.as_deref(), gpu_points.as_deref())
     })
     .await
     .map_err(|e| format!("Fan curve task failed: {e}"))??;
@@ -466,15 +522,25 @@ async fn cmd_reset_fan_curves(
     profile: String,
     state: State<'_, AppState>,
 ) -> Result<FanCurveState, String> {
-    let result = spawn_blocking(reset_fan_curves_to_factory)
-        .await
-        .map_err(|e| format!("Fan reset task failed: {e}"))??;
+    let result = spawn_blocking(|| match send_request(&DaemonRequest::ResetFanCurve) {
+        Ok(DaemonResponse::FanCurve(fc)) => Ok(fc),
+        Ok(_) => Err("Unexpected daemon response".to_string()),
+        Err(e) => Err(e),
+    })
+    .await
+    .map_err(|e| format!("Fan reset task failed: {e}"))??;
 
+    let (def_cpu, def_gpu) = default_curves_for_profile(&profile);
     let mut cfg = state.config.lock().unwrap();
-    if let Some(rec) = cfg.saved_fan_curves.get_mut(&profile) {
-        rec.enabled = false;
-        rec.label = None;
-    }
+    cfg.saved_fan_curves.insert(
+        profile.clone(),
+        ProfileFanCurveRecord {
+            enabled: false,
+            label: None,
+            cpu: def_cpu,
+            gpu: def_gpu,
+        },
+    );
     if profile == "manual" {
         cfg.manual_mode = false;
     }
@@ -526,44 +592,6 @@ async fn cmd_set_autostart(enabled: bool) -> Result<bool, String> {
         .map_err(|e| format!("Autostart task failed: {e}"))?
 }
 
-#[tauri::command]
-async fn cmd_install_udev_rules() -> Result<PermissionStatus, String> {
-    spawn_blocking(|| {
-        // Locate scripts/install-udev.sh relative to binary or project path
-        let script_candidates = [
-            std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent()?.parent()?.parent()?.parent().map(|r| r.join("scripts/install-udev.sh"))),
-            Some(PathBuf::from("/home/hyenra/Projects/Vane/scripts/install-udev.sh")),
-        ];
-
-        let script_path = script_candidates
-            .into_iter()
-            .flatten()
-            .find(|p| p.exists())
-            .ok_or_else(|| "scripts/install-udev.sh not found".to_string())?;
-
-        let out = Command::new("pkexec")
-            .arg("bash")
-            .arg(&script_path)
-            .output()
-            .map_err(|e| format!("Failed to launch pkexec: {e}"))?;
-
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            return Err(if err.is_empty() {
-                "Failed to install udev rules".into()
-            } else {
-                err
-            });
-        }
-
-        Ok(check_permissions())
-    })
-    .await
-    .map_err(|e| format!("udev install task failed: {e}"))?
-}
-
 fn toggle_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let visible = win.is_visible().unwrap_or(false);
@@ -575,38 +603,6 @@ fn toggle_main_window(app: &AppHandle) {
             let _ = win.set_focus();
         }
     }
-}
-
-fn spawn_ac_watcher(app: AppHandle) {
-    std::thread::spawn(move || {
-        let mut last_ac = is_on_ac();
-        loop {
-            std::thread::sleep(Duration::from_secs(2));
-            let now_ac = is_on_ac();
-            if now_ac == last_ac {
-                continue;
-            }
-            last_ac = now_ac;
-
-            if let Some(st) = app.try_state::<AppState>() {
-                let cfg = st.config.lock().unwrap().clone();
-                if cfg.ac_bat_auto {
-                    let target_prof = if now_ac { &cfg.ac_profile } else { &cfg.bat_profile };
-                    let hw_prof = if target_prof == "manual" { "performance" } else { target_prof.as_str() };
-                    if set_active_profile(hw_prof).is_ok() {
-                        apply_saved_curve_for_profile(&cfg, target_prof);
-                        let _ = app.emit("profile-changed", target_prof);
-                    }
-                    let target_kbd = if now_ac { cfg.ac_kbd_brightness } else { cfg.bat_kbd_brightness };
-                    let _ = set_brightness(target_kbd);
-                }
-                if cfg.gpu_optimized {
-                    let _ = set_gpu_mode("optimized", true);
-                }
-                let _ = app.emit("ac-state-changed", now_ac);
-            }
-        }
-    });
 }
 
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
@@ -632,12 +628,14 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 let target = event.id.as_ref().trim_start_matches("tray_").to_string();
                 let app_h = app.clone();
                 std::thread::spawn(move || {
-                    if let Ok(applied) = set_active_profile(&target) {
+                    if let Ok(DaemonResponse::Profile(applied)) =
+                        send_request(&DaemonRequest::SetProfile { profile: target })
+                    {
                         if let Some(st) = app_h.try_state::<AppState>() {
                             let mut cfg = st.config.lock().unwrap();
                             cfg.manual_mode = false;
                             let _ = save_config(&cfg);
-                            apply_saved_curve_for_profile(&cfg, &applied);
+                            apply_saved_curve_via_daemon(&cfg, &applied);
                         }
                         let _ = app_h.emit("profile-changed", &applied);
                     }
@@ -665,30 +663,44 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+fn cycle_profile_via_daemon() -> Option<String> {
+    let next = match get_active_profile().as_str() {
+        "quiet" => "balanced",
+        "balanced" => "performance",
+        _ => "quiet",
+    };
+    if let Ok(DaemonResponse::Profile(applied)) = send_request(&DaemonRequest::SetProfile {
+        profile: next.to_string(),
+    }) {
+        Some(applied)
+    } else {
+        None
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
 
     if args.iter().any(|a| a == "--cycle-profile-once") {
-        let _ = cycle_profile();
+        let _ = cycle_profile_via_daemon();
         return;
     }
 
     let initial_config = load_config();
-    let hotkey_status = Arc::new(Mutex::new(probe_hotkey_status()));
-    let hotkey_status_for_thread = Arc::clone(&hotkey_status);
+    let initial_win_state = initial_config.window_state.clone();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             if argv.iter().any(|a| a == "--cycle-profile") {
                 let app_h = app.clone();
                 std::thread::spawn(move || {
-                    if let Ok(next) = cycle_profile() {
+                    if let Some(next) = cycle_profile_via_daemon() {
                         if let Some(st) = app_h.try_state::<AppState>() {
                             let mut cfg = st.config.lock().unwrap();
                             cfg.manual_mode = false;
                             let _ = save_config(&cfg);
-                            apply_saved_curve_for_profile(&cfg, &next);
+                            apply_saved_curve_via_daemon(&cfg, &next);
                         }
                         let _ = app_h.emit("profile-changed", &next);
                     }
@@ -707,28 +719,167 @@ pub fn run() {
         }))
         .manage(AppState {
             config: Mutex::new(initial_config),
-            hotkey_status,
         })
         .setup(move |app| {
-            if std::env::args().any(|a| a == "--minimized" || a == "--tray") {
-                if let Some(win) = app.get_webview_window("main") {
+            let start_minimized = std::env::args().any(|a| a == "--minimized" || a == "--tray");
+            if let Some(win) = app.get_webview_window("main") {
+                if start_minimized {
                     let _ = win.hide();
+                } else if let Some(ws) = &initial_win_state {
+                    if ws.width >= 960 && ws.height >= 620 {
+                        let _ = win.set_size(PhysicalSize::new(ws.width, ws.height));
+                    }
+                    let _ = win.set_position(PhysicalPosition::new(ws.x, ws.y));
+                    if ws.maximized {
+                        let _ = win.maximize();
+                    }
+                } else {
+                    let _ = win.maximize();
                 }
             }
+
             if let Err(err) = setup_tray(app.handle()) {
                 eprintln!("Tray icon setup warning: {err}");
             }
-            spawn_ac_watcher(app.handle().clone());
-            spawn_hotkey_listener(
-                app.handle().clone(),
-                hotkey_status_for_thread,
-                apply_saved_curve_for_profile,
-                toggle_main_window,
-            );
+
+            // Subscribe to real-time hardware hotkey & AC events pushed by root `vaned`
+            let app_handle = app.handle().clone();
+            spawn_event_subscriber(move |evt| match evt {
+                DaemonEvent::ToggleWindow => toggle_main_window(&app_handle),
+                DaemonEvent::ProfileChanged(prof) => {
+                    if let Some(st) = app_handle.try_state::<AppState>() {
+                        let mut cfg = st.config.lock().unwrap();
+                        cfg.manual_mode = false;
+                        let _ = save_config(&cfg);
+                        apply_saved_curve_via_daemon(&cfg, &prof);
+                    }
+                    let _ = app_handle.emit("profile-changed", &prof);
+                }
+                DaemonEvent::KeyboardBrightnessChanged(_lvl) => {
+                    if let Some(st) = app_handle.try_state::<AppState>() {
+                        let cfg = st.config.lock().unwrap().clone();
+                        let kbd = read_keyboard_state(
+                            cfg.kbd_mode,
+                            cfg.kbd_speed,
+                            cfg.kbd_rgb,
+                            cfg.kbd_state,
+                        );
+                        let _ = app_handle.emit("keyboard-changed", &kbd);
+                    }
+                }
+                DaemonEvent::AuraModeCycleRequested => {
+                    if let Some(st) = app_handle.try_state::<AppState>() {
+                        let mut cfg = st.config.lock().unwrap();
+                        let next_mode = (cfg.kbd_mode + 1) % 4;
+                        if send_request(&DaemonRequest::SetKeyboardRgb {
+                            mode: next_mode,
+                            red: cfg.kbd_rgb[0],
+                            green: cfg.kbd_rgb[1],
+                            blue: cfg.kbd_rgb[2],
+                            speed: cfg.kbd_speed,
+                        })
+                        .is_ok()
+                        {
+                            cfg.kbd_mode = next_mode;
+                            let _ = save_config(&cfg);
+                            let kbd = read_keyboard_state(
+                                cfg.kbd_mode,
+                                cfg.kbd_speed,
+                                cfg.kbd_rgb,
+                                cfg.kbd_state,
+                            );
+                            let _ = app_handle.emit("keyboard-changed", &kbd);
+                        }
+                    }
+                }
+                DaemonEvent::HotkeyPressed(payload) => {
+                    let _ = app_handle.emit("hotkey-pressed", &payload);
+                }
+                DaemonEvent::AcStateChanged(now_ac) => {
+                    if let Some(st) = app_handle.try_state::<AppState>() {
+                        let cfg = st.config.lock().unwrap().clone();
+                        if cfg.ac_bat_auto {
+                            let target_prof = if now_ac {
+                                &cfg.ac_profile
+                            } else {
+                                &cfg.bat_profile
+                            };
+                            let hw_prof = if target_prof == "manual" {
+                                "performance"
+                            } else {
+                                target_prof.as_str()
+                            };
+                            if send_request(&DaemonRequest::SetProfile {
+                                profile: hw_prof.to_string(),
+                            })
+                            .is_ok()
+                            {
+                                apply_saved_curve_via_daemon(&cfg, target_prof);
+                                let _ = app_handle.emit("profile-changed", target_prof);
+                            }
+                            let target_kbd = if now_ac {
+                                cfg.ac_kbd_brightness
+                            } else {
+                                cfg.bat_kbd_brightness
+                            };
+                            let _ = send_request(&DaemonRequest::SetKeyboardBrightness {
+                                level: target_kbd,
+                            });
+                        }
+                        if cfg.gpu_optimized {
+                            let _ = send_request(&DaemonRequest::SetGpuMode {
+                                mode: "optimized".into(),
+                            });
+                        }
+                    }
+                    let _ = app_handle.emit("ac-state-changed", now_ac);
+                }
+            });
+
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
+                if let (Ok(size), Ok(pos), Ok(is_max)) = (
+                    window.outer_size(),
+                    window.outer_position(),
+                    window.is_maximized(),
+                ) {
+                    if size.width >= 900 && size.height >= 580 {
+                        if let Some(st) = window.app_handle().try_state::<AppState>() {
+                            let mut cfg = st.config.lock().unwrap();
+                            cfg.window_state = Some(WindowState {
+                                width: size.width,
+                                height: size.height,
+                                x: pos.x,
+                                y: pos.y,
+                                maximized: is_max,
+                            });
+                            let _ = save_config(&cfg);
+                        }
+                    }
+                }
+            }
+            WindowEvent::CloseRequested { api, .. } => {
+                if let (Ok(size), Ok(pos), Ok(is_max)) = (
+                    window.outer_size(),
+                    window.outer_position(),
+                    window.is_maximized(),
+                ) {
+                    if size.width >= 900 && size.height >= 580 {
+                        if let Some(st) = window.app_handle().try_state::<AppState>() {
+                            let mut cfg = st.config.lock().unwrap();
+                            cfg.window_state = Some(WindowState {
+                                width: size.width,
+                                height: size.height,
+                                x: pos.x,
+                                y: pos.y,
+                                maximized: is_max,
+                            });
+                            let _ = save_config(&cfg);
+                        }
+                    }
+                }
                 let close_to_tray = window
                     .app_handle()
                     .try_state::<AppState>()
@@ -739,11 +890,11 @@ pub fn run() {
                     let _ = window.hide();
                 }
             }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             get_system_bootstrap,
             get_telemetry,
-            cmd_check_permissions,
             cmd_set_profile,
             cmd_set_battery_limit,
             cmd_set_keyboard_brightness,
@@ -761,7 +912,6 @@ pub fn run() {
             cmd_reset_fan_curves,
             cmd_update_config,
             cmd_set_autostart,
-            cmd_install_udev_rules,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Vane");

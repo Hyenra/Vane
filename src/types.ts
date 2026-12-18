@@ -173,9 +173,9 @@ export interface TelemetrySnapshot {
 }
 
 export interface SystemBootstrap {
+  daemonOnline: boolean;
   device: DeviceInfo;
   capabilities: HardwareCapabilities;
-  permissions: PermissionStatus;
   hotkeyListener: HotkeyListenerStatus;
   shortcuts: ShortcutProfile;
   config: AppConfig;

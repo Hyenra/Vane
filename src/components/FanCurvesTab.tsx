@@ -303,6 +303,7 @@ export const FanCurvesTab: React.FC<FanCurvesTabProps> = ({
               liveTemp={telemetry.cpuTemp}
               liveRpm={telemetry.cpuFanRpm}
               enabled={isCurveActive && !manuallyModified}
+              isAutoReference={!isCurveActive && !manuallyModified && !selectedPresetLabel}
               statusLabel={graphBadgeText}
               highlighted={focusTarget === "cpu"}
               onChange={(next) => {
@@ -318,6 +319,7 @@ export const FanCurvesTab: React.FC<FanCurvesTabProps> = ({
               liveTemp={telemetry.gpuTemp}
               liveRpm={telemetry.gpuFanRpm}
               enabled={isCurveActive && !manuallyModified}
+              isAutoReference={!isCurveActive && !manuallyModified && !selectedPresetLabel}
               statusLabel={graphBadgeText}
               highlighted={focusTarget === "gpu"}
               onChange={(next) => {

@@ -7,6 +7,7 @@ interface FanCurveGraphProps {
   liveTemp: number | null;
   liveRpm: number;
   enabled: boolean;
+  isAutoReference?: boolean;
   statusLabel: string;
   highlighted?: boolean;
   onChange: (next: FanPoint[]) => void;
@@ -89,6 +90,7 @@ export const FanCurveGraph: React.FC<FanCurveGraphProps> = ({
   liveTemp,
   liveRpm,
   enabled,
+  isAutoReference = false,
   statusLabel,
   highlighted = false,
   onChange,
@@ -237,14 +239,20 @@ export const FanCurveGraph: React.FC<FanCurveGraphProps> = ({
         })}
 
         {/* Curve area fill */}
-        <path d={areaPath} fill="var(--accent)" fillOpacity={0.12} />
+        <path
+          d={areaPath}
+          fill={isAutoReference ? "var(--text-secondary)" : "var(--accent)"}
+          fillOpacity={isAutoReference ? 0.05 : 0.12}
+        />
 
-        {/* Curve line */}
+        {/* Curve line (dashed subtle reference when BIOS Auto is active) */}
         <polyline
           points={polyPoints}
           fill="none"
-          stroke="var(--accent)"
-          strokeWidth={2}
+          stroke={isAutoReference ? "var(--text-secondary)" : "var(--accent)"}
+          strokeWidth={isAutoReference ? 1.75 : 2}
+          strokeOpacity={isAutoReference ? 0.65 : 1}
+          strokeDasharray={isAutoReference ? "5 4" : undefined}
           strokeLinejoin="round"
           strokeLinecap="round"
         />

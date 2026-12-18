@@ -1,10 +1,10 @@
 use super::{find_hwmon_by_name, read_trimmed};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TelemetrySnapshot {
     pub cpu_temp: Option<f32>,

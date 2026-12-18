@@ -27,7 +27,6 @@ import type {
   HotkeyEventPayload,
   KeyboardState,
   LanguageId,
-  PermissionStatus,
   PowerLimitsState,
   ProfileId,
   SystemBootstrap,
@@ -174,14 +173,7 @@ export const App: React.FC = () => {
       setData((prev) => (prev ? { ...prev, gpu } : prev));
       notify(t("gpu.applied", { mode: t(`gpu.${mode}`) }));
     } catch (err) {
-      const raw = String(err);
-      if (raw.includes("ERR_GPU_BUSY")) {
-        notify(t("gpu.errBusy"), "error");
-      } else if (raw.includes("ERR_GPU_PENDING_MUX")) {
-        notify(t("gpu.errPendingMux"), "error");
-      } else {
-        notify(raw, "error");
-      }
+      notifyError(err);
     }
   };
 
@@ -389,14 +381,33 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleInstallUdev = async () => {
+  const notifyError = useCallback(
+    (err: unknown) => {
+      const raw = String(err);
+      if (raw.includes("ERR_DAEMON_OFFLINE")) {
+        setStatus({ text: t("daemon.offline"), kind: "error" });
+      } else if (raw.includes("ERR_GPU_BUSY")) {
+        setStatus({ text: t("gpu.errBusy"), kind: "error" });
+      } else if (raw.includes("ERR_GPU_PENDING_MUX")) {
+        setStatus({ text: t("gpu.errPendingMux"), kind: "error" });
+      } else {
+        setStatus({ text: raw, kind: "error" });
+      }
+    },
+    [t]
+  );
+
+  const handleReconnectDaemon = async () => {
     try {
-      await invoke<PermissionStatus>("cmd_install_udev_rules");
       const fresh = await invoke<SystemBootstrap>("get_system_bootstrap");
       setData(fresh);
-      notify(t("settings.udevInstalled"));
+      if (fresh.daemonOnline) {
+        notify(t("daemon.online"));
+      } else {
+        notify(t("daemon.offline"), "error");
+      }
     } catch (err) {
-      notify(String(err), "error");
+      notifyError(err);
     }
   };
 
@@ -445,16 +456,48 @@ export const App: React.FC = () => {
         }}
       >
         <div className="flex flex-col items-center gap-3">
-          {/* Minimal Vane Brand Mark */}
-          <div
-            className="font-mono-num flex h-9 w-9 items-center justify-center rounded-xl text-[14px] font-bold"
-            style={{
-              backgroundColor: "var(--accent-soft)",
-              color: "var(--accent)",
-              border: "1px solid var(--border-subtle)",
-            }}
-          >
-            V
+          {/* Real Vane Vector Emblem (matches src-tauri/icons/vane.svg) */}
+          <div className="flex h-10 w-10 items-center justify-center" title="Vane">
+            <svg viewBox="0 0 256 256" className="h-9 w-9" aria-label="Vane">
+              <defs>
+                <linearGradient id="vaneSidebarBg" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stopColor="#1c1a18" />
+                  <stop offset="100%" stopColor="#0f0e0d" />
+                </linearGradient>
+                <linearGradient id="vaneSidebarBlade" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stopColor="#f59e0b" />
+                  <stop offset="100%" stopColor="#d97706" />
+                </linearGradient>
+              </defs>
+              <rect
+                x="12"
+                y="12"
+                width="232"
+                height="232"
+                rx="54"
+                fill="url(#vaneSidebarBg)"
+                stroke="#ffffff"
+                strokeOpacity="0.14"
+                strokeWidth="5"
+              />
+              <path
+                d="M68 74 L128 188 L188 74"
+                fill="none"
+                stroke="url(#vaneSidebarBlade)"
+                strokeWidth="24"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <path
+                d="M98 74 L128 130 L158 74"
+                fill="none"
+                stroke="#f4efe9"
+                strokeOpacity="0.88"
+                strokeWidth="11"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
           </div>
 
           <nav className="mt-2 flex flex-col items-center gap-1.5">
@@ -484,10 +527,6 @@ export const App: React.FC = () => {
             })}
           </nav>
         </div>
-
-        <span className="font-mono-num text-[10px]" style={{ color: "var(--text-muted)" }}>
-          1.1
-        </span>
       </aside>
 
       {/* Main Content Area */}
@@ -568,35 +607,42 @@ export const App: React.FC = () => {
           </div>
         </header>
 
-        {/* Permission repair banner when any sysfs path lacks write access */}
-        {!data.permissions.udevReady && page !== "settings" && (
-          <div className="shrink-0 px-5 pt-3">
+        {/* Clear banner if root `vaned` service is not running */}
+        {!data.daemonOnline && (
+          <div className="shrink-0 px-6 pt-3">
             <div
               className="flex items-center justify-between gap-3 rounded-xl px-3.5 py-2 text-[12px]"
               style={{
-                backgroundColor: "var(--accent-soft)",
-                border: "1px solid var(--border-subtle)",
+                backgroundColor: "rgba(239, 68, 68, 0.12)",
+                border: "1px solid var(--danger)",
               }}
             >
               <div className="flex min-w-0 items-center gap-2">
-                <ShieldAlert size={15} style={{ color: "var(--accent)", flexShrink: 0 }} />
-                <span className="truncate">
-                  {t("banner.udevPrompt")}{" "}
-                  {data.permissions.missingPaths[0] && (
-                    <span className="font-mono-num text-[11px]" style={{ color: "var(--text-muted)" }}>
-                      ({data.permissions.missingPaths[0]})
-                    </span>
-                  )}
-                </span>
+                <ShieldAlert size={15} style={{ color: "var(--danger)", flexShrink: 0 }} />
+                <span className="truncate font-medium">{t("daemon.offline")}</span>
               </div>
-              <button
-                type="button"
-                onClick={handleInstallUdev}
-                className="shrink-0 cursor-pointer rounded-lg px-3 py-1 text-[11.5px] font-semibold"
-                style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
-              >
-                {t("banner.udevAction")}
-              </button>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleCopyCommand("sudo systemctl enable --now vaned")}
+                  className="cursor-pointer rounded-lg px-2.5 py-1 text-[11px] font-medium"
+                  style={{
+                    backgroundColor: "var(--bg-surface)",
+                    color: "var(--text-primary)",
+                    border: "1px solid var(--border-subtle)",
+                  }}
+                >
+                  {t("daemon.copyCmd")}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleReconnectDaemon}
+                  className="cursor-pointer rounded-lg px-3 py-1 text-[11px] font-semibold"
+                  style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
+                >
+                  {t("daemon.retry")}
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -656,7 +702,7 @@ export const App: React.FC = () => {
                 lastHotkey={lastHotkey}
                 onUpdateConfig={handleUpdateConfig}
                 onToggleAutostart={handleToggleAutostart}
-                onInstallUdev={handleInstallUdev}
+                onReconnectDaemon={handleReconnectDaemon}
                 onCopyCommand={handleCopyCommand}
               />
             )}
@@ -682,16 +728,17 @@ export const App: React.FC = () => {
             {status.kind === "error" && <ShieldAlert size={13} strokeWidth={2.2} />}
             <span className="truncate">{status.text || t("app.ready")}</span>
           </div>
-          {status.kind === "error" && status.text.toLowerCase().includes("permission") && (
-            <button
-              type="button"
-              onClick={handleInstallUdev}
-              className="shrink-0 cursor-pointer rounded-md px-2 py-0.5 text-[10.5px] font-semibold"
-              style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
+          <div className="flex shrink-0 items-center gap-2">
+            <span
+              className="font-mono-num rounded px-1.5 py-0.5 text-[10px]"
+              style={{
+                backgroundColor: "var(--bg-well)",
+                color: "var(--text-muted)",
+              }}
             >
-              {t("banner.udevAction")}
-            </button>
-          )}
+              v1.2
+            </span>
+          </div>
         </footer>
       </div>
     </div>

@@ -245,7 +245,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
       <div className="grid flex-1 grid-cols-2 gap-3.5 auto-rows-fr">
         {/* GPU Mode Card */}
         {gpu.supported && (
-          <div className="surface-card flex flex-col justify-between gap-3 p-4">
+          <div className="surface-card flex flex-col justify-start gap-3.5 p-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-[13px] font-semibold">
                 <Gpu size={15} strokeWidth={1.75} style={{ color: "var(--accent)" }} />
@@ -263,18 +263,12 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
               {gpuModes.map((m) => {
                 const isCurrent = gpu.currentMode === m;
                 const isPending = gpu.pendingReboot && gpu.pendingMode === m;
-                const isLockedByPendingMux =
-                  gpu.pendingReboot && !isCurrent && !isPending && (m === "eco" || m === "optimized");
                 return (
                   <button
                     key={m}
                     type="button"
-                    disabled={isLockedByPendingMux}
-                    title={isLockedByPendingMux ? t("gpu.errPendingMux") : undefined}
                     onClick={() => onSelectGpuMode(m)}
-                    className={`flex flex-col items-center justify-center gap-1 rounded-xl px-2 py-2.5 text-[12px] font-medium transition-colors ${
-                      isLockedByPendingMux ? "cursor-not-allowed opacity-45" : "cursor-pointer"
-                    }`}
+                    className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl px-2 py-2.5 text-[12px] font-medium transition-colors"
                     style={{
                       backgroundColor: isCurrent
                         ? "var(--accent)"
@@ -424,7 +418,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
 
         {/* Battery Charge Limit Card */}
         {capabilities.batteryLimit && (
-          <div className="surface-card flex flex-col justify-between gap-3 p-4">
+          <div className="surface-card flex flex-col justify-start gap-3.5 p-4">
             <div className="flex items-center justify-between">
               <div>
                 <div className="flex items-center gap-2 text-[13px] font-semibold">
@@ -479,7 +473,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         )}
 
         {/* System Configuration Card */}
-        <div className="surface-card flex flex-col justify-between gap-2.5 p-4">
+        <div className="surface-card flex flex-col justify-start gap-3.5 p-4">
           <div className="text-[13px] font-semibold">{t("sys.title")}</div>
 
           <div className="flex flex-col gap-2.5">
@@ -557,7 +551,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
 
         {/* Quick Keyboard Lighting Card (Header clicks open Aura & Keyboard tab) */}
         {keyboard.supported && (
-          <div className="surface-card flex flex-col justify-between gap-3 p-4">
+          <div className="surface-card flex flex-col justify-start gap-3.5 p-4">
             <button
               type="button"
               onClick={onOpenAura}

@@ -1,11 +1,11 @@
 use super::{read_trimmed, write_sysfs, write_sysfs_batch};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 const ARMOURY_ATTRS: &str = "/sys/class/firmware-attributes/asus-armoury/attributes";
 const CPU_BOOST_PATH: &str = "/sys/devices/system/cpu/cpufreq/boost";
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NumericAttr {
     pub current: u32,
@@ -14,7 +14,7 @@ pub struct NumericAttr {
     pub default_val: u32,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PowerLimitsState {
     pub pl1_spl: Option<NumericAttr>,

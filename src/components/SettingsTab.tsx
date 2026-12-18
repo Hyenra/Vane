@@ -22,7 +22,7 @@ interface SettingsTabProps {
     batProfile?: ProfileId;
   }) => void;
   onToggleAutostart: (enabled: boolean) => void;
-  onInstallUdev: () => void;
+  onReconnectDaemon: () => void;
   onCopyCommand: (cmd: string) => void;
 }
 
@@ -41,10 +41,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   lastHotkey,
   onUpdateConfig,
   onToggleAutostart,
-  onInstallUdev,
+  onReconnectDaemon,
   onCopyCommand,
 }) => {
-  const { config, permissions, hotkeyListener, shortcuts, autostartEnabled } = data;
+  const { config, daemonOnline, hotkeyListener, shortcuts, autostartEnabled } = data;
 
   return (
     <div className="grid flex-1 min-h-full grid-cols-2 gap-4">
@@ -243,59 +243,34 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
       {/* Right Column: Permissions / udev + Model Shortcuts & COSMIC CLI */}
       <div className="flex flex-col gap-4">
-        {/* Permissions Card */}
+        {/* vaned Root Daemon Status Card */}
         <div className="surface-card flex flex-col gap-2.5 p-4">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-[13px] font-semibold">
-              {permissions.udevReady ? (
+              {daemonOnline ? (
                 <CheckCircle2 size={15} style={{ color: "var(--ok)" }} />
               ) : (
-                <ShieldAlert size={15} style={{ color: "var(--warn)" }} />
+                <ShieldAlert size={15} style={{ color: "var(--danger)" }} />
               )}
-              <span>{t("settings.permissionsTitle")}</span>
+              <span>{t("daemon.title")}</span>
             </div>
             <button
               type="button"
-              onClick={onInstallUdev}
+              onClick={onReconnectDaemon}
               className="cursor-pointer rounded-lg px-2.5 py-1 text-[11.5px] font-semibold"
               style={{
-                backgroundColor: permissions.udevReady ? "var(--bg-well)" : "var(--accent)",
-                color: permissions.udevReady ? "var(--text-secondary)" : "var(--accent-fg)",
-                border: permissions.udevReady ? "1px solid var(--border-subtle)" : "none",
+                backgroundColor: daemonOnline ? "var(--bg-well)" : "var(--accent)",
+                color: daemonOnline ? "var(--text-secondary)" : "var(--accent-fg)",
+                border: daemonOnline ? "1px solid var(--border-subtle)" : "none",
               }}
             >
-              {t("settings.installUdev")}
+              {t("daemon.retry")}
             </button>
           </div>
 
           <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-            {permissions.udevReady
-              ? t("settings.permissionsOk", {
-                  writable: permissions.writableCount,
-                  total: permissions.totalChecked,
-                })
-              : t("settings.permissionsMissing", {
-                  writable: permissions.writableCount,
-                  total: permissions.totalChecked,
-                })}
+            {daemonOnline ? t("daemon.online") : t("daemon.offline")}
           </p>
-
-          {permissions.missingPaths.length > 0 && (
-            <div
-              className="font-mono-num flex flex-col gap-0.5 rounded-lg p-2 text-[10px]"
-              style={{
-                backgroundColor: "var(--bg-well)",
-                color: "var(--danger)",
-                border: "1px solid var(--border-subtle)",
-              }}
-            >
-              {permissions.missingPaths.map((mp) => (
-                <div key={mp} className="truncate">
-                  {mp}
-                </div>
-              ))}
-            </div>
-          )}
         </div>
 
         {/* Model Shortcuts & COSMIC CLI */}

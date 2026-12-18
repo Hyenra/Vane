@@ -1,8 +1,9 @@
 use super::{read_trimmed, sensors::is_on_ac, write_sysfs};
-use serde::Serialize;
-use std::path::{Path, PathBuf};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpuState {
     pub supported: bool,
@@ -39,50 +40,69 @@ pub fn detect_gpu_support() -> (bool, bool) {
     (mux, dgpu)
 }
 
-pub fn is_pending_reboot() -> bool {
-    read_trimmed(Path::new(
-        "/sys/class/firmware-attributes/asus-armoury/attributes/pending_reboot",
-    ))
-    .as_deref()
-        == Some("1")
+/// Reads /sys/class/drm/card*/device/vendor to determine true booted hardware GPU routing:
+/// returns (has_igpu [AMD 0x1002 or Intel 0x8086], has_nvidia [0x10de]).
+fn inspect_drm_vendors() -> (bool, bool) {
+    let mut has_igpu = false;
+    let mut has_nvidia = false;
+
+    if let Ok(entries) = fs::read_dir("/sys/class/drm") {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            // Match card0, card1, ... (skip connector entries like card1-eDP-1)
+            if !name.starts_with("card") || name.contains('-') {
+                continue;
+            }
+            let vendor_path = entry.path().join("device/vendor");
+            if let Some(vendor) = read_trimmed(&vendor_path) {
+                let v = vendor.to_lowercase();
+                if v == "0x1002" || v == "0x8086" {
+                    has_igpu = true;
+                } else if v == "0x10de" {
+                    has_nvidia = true;
+                }
+            }
+        }
+    }
+
+    (has_igpu, has_nvidia)
 }
 
-pub fn read_gpu_state(optimized_enabled: bool, saved_pending_mode: Option<&str>) -> GpuState {
+/// True hardware detection of whether the laptop is currently booted in Ultimate (dGPU-only MUX) mode.
+fn is_booted_ultimate() -> bool {
+    let (has_igpu, has_nvidia) = inspect_drm_vendors();
+    has_nvidia && !has_igpu
+}
+
+pub fn read_gpu_state(optimized_enabled: bool) -> GpuState {
     let mux_path = find_armoury_or_wmi("gpu_mux_mode", "gpu_mux_mode");
     let dgpu_path = find_armoury_or_wmi("dgpu_disable", "dgpu_disable");
     let od_path = find_panel_od_path();
 
-    let mux_val = mux_path.as_ref().and_then(|p| read_trimmed(p));
+    let written_mux = mux_path.as_ref().and_then(|p| read_trimmed(p));
     let dgpu_val = dgpu_path.as_ref().and_then(|p| read_trimmed(p));
+    let booted_ultimate = is_booted_ultimate();
 
-    let hardware_mode = if dgpu_val.as_deref() == Some("1") {
-        "eco"
-    } else if mux_val.as_deref() == Some("0") {
-        "ultimate"
-    } else {
-        "hybrid"
-    }
-    .to_string();
-
-    let current_mode = if optimized_enabled && dgpu_path.is_some() && hardware_mode != "ultimate" {
+    // 1. Determine TRUE current active mode directly from DRM vendors + dgpu_disable
+    let current_mode = if booted_ultimate {
+        "ultimate".to_string()
+    } else if dgpu_val.as_deref() == Some("1") {
+        if optimized_enabled && !is_on_ac() {
+            "optimized".to_string()
+        } else {
+            "eco".to_string()
+        }
+    } else if optimized_enabled && dgpu_path.is_some() {
         "optimized".to_string()
     } else {
-        hardware_mode.clone()
+        "hybrid".to_string()
     };
 
-    let pending_reboot = is_pending_reboot();
-    let pending_mode = if pending_reboot {
-        if let Some(pm) = saved_pending_mode {
-            if pm != current_mode {
-                Some(pm.to_string())
-            } else {
-                Some(if current_mode == "ultimate" { "hybrid" } else { "ultimate" }.to_string())
-            }
-        } else {
-            Some(if current_mode == "ultimate" { "hybrid" } else { "ultimate" }.to_string())
-        }
-    } else {
-        None
+    // 2. Compare written gpu_mux_mode (0=Ultimate, 1=Hybrid) with real booted mode
+    let (pending_reboot, pending_mode) = match (booted_ultimate, written_mux.as_deref()) {
+        (false, Some("0")) => (true, Some("ultimate".to_string())),
+        (true, Some("1")) => (true, Some("hybrid".to_string())),
+        _ => (false, None),
     };
 
     let panel_overdrive = od_path
@@ -116,50 +136,40 @@ fn map_dgpu_write_error(err: String) -> String {
     }
 }
 
-/// Cancels any pending MUX reboot switch by restoring gpu_mux_mode to its currently booted state.
+/// Cancels any pending MUX reboot switch by writing the currently booted MUX value back to gpu_mux_mode.
 pub fn cancel_pending_gpu_mode(optimized_enabled: bool) -> Result<GpuState, String> {
-    let cur = read_gpu_state(optimized_enabled, None);
     if let Some(mux_path) = find_armoury_or_wmi("gpu_mux_mode", "gpu_mux_mode") {
-        let booted_mux = if cur.current_mode == "ultimate" { "0" } else { "1" };
+        let booted_mux = if is_booted_ultimate() { "0" } else { "1" };
         write_sysfs(&mux_path, booted_mux)?;
     }
-    Ok(read_gpu_state(optimized_enabled, None))
+    Ok(read_gpu_state(optimized_enabled))
 }
 
-/// Returns (updated GpuState, optimized_flag, pending_mode_to_persist)
-pub fn set_gpu_mode(mode: &str, optimized_currently: bool) -> Result<(GpuState, bool, Option<String>), String> {
+/// Applies requested GPU mode without locking buttons:
+/// If a pending MUX switch exists when switching to Eco/Optimized/Standard, clears pending MUX first!
+pub fn set_gpu_mode(mode: &str) -> Result<(GpuState, bool), String> {
     let mux_path = find_armoury_or_wmi("gpu_mux_mode", "gpu_mux_mode");
     let dgpu_path = find_armoury_or_wmi("dgpu_disable", "dgpu_disable");
-    let current = read_gpu_state(optimized_currently, None);
-
-    // If a MUX reboot is already pending:
-    // - Clicking the currently active mode cancels the pending MUX switch cleanly
-    // - Clicking Eco/Optimized while MUX reboot is pending returns ERR_GPU_PENDING_MUX instead of os error 5
-    if current.pending_reboot {
-        if mode == current.current_mode {
-            let cancelled = cancel_pending_gpu_mode(optimized_currently)?;
-            return Ok((cancelled, optimized_currently, None));
-        }
-        if mode == "eco" || mode == "optimized" {
-            return Err("ERR_GPU_PENDING_MUX".into());
-        }
-    }
+    let booted_ultimate = is_booted_ultimate();
 
     let mut optimized_flag = false;
-    let mut pending_target: Option<String> = None;
 
     match mode {
         "eco" => {
             if let Some(m) = &mux_path {
-                if read_trimmed(m).as_deref() == Some("0") {
+                // Always ensure MUX is Hybrid (1) before touching dgpu_disable
+                if read_trimmed(m).as_deref() != Some("1") {
                     write_sysfs(m, "1")?;
-                    pending_target = Some("eco".into());
-                    let st = read_gpu_state(false, pending_target.as_deref());
-                    return Ok((st, false, pending_target));
                 }
             }
+            if booted_ultimate {
+                // Cannot disable dGPU while booted in Ultimate; MUX=1 is now pending for reboot
+                return Ok((read_gpu_state(false), false));
+            }
             if let Some(d) = dgpu_path {
-                write_sysfs(&d, "1").map_err(map_dgpu_write_error)?;
+                if read_trimmed(&d).as_deref() != Some("1") {
+                    write_sysfs(&d, "1").map_err(map_dgpu_write_error)?;
+                }
             } else {
                 return Err("Eco mode (dgpu_disable) is not supported on this laptop".into());
             }
@@ -167,31 +177,32 @@ pub fn set_gpu_mode(mode: &str, optimized_currently: bool) -> Result<(GpuState, 
         "optimized" => {
             optimized_flag = true;
             if let Some(m) = &mux_path {
-                if read_trimmed(m).as_deref() == Some("0") {
+                if read_trimmed(m).as_deref() != Some("1") {
                     write_sysfs(m, "1")?;
-                    pending_target = Some("optimized".into());
-                    let st = read_gpu_state(true, pending_target.as_deref());
-                    return Ok((st, true, pending_target));
                 }
+            }
+            if booted_ultimate {
+                return Ok((read_gpu_state(true), true));
             }
             if let Some(d) = dgpu_path {
                 let target = if is_on_ac() { "0" } else { "1" };
-                write_sysfs(&d, target).map_err(map_dgpu_write_error)?;
+                if read_trimmed(&d).as_deref() != Some(target) {
+                    write_sysfs(&d, target).map_err(map_dgpu_write_error)?;
+                }
             } else {
                 return Err("Optimized GPU mode requires dgpu_disable support".into());
             }
         }
         "hybrid" => {
+            if let Some(m) = &mux_path {
+                if read_trimmed(m).as_deref() != Some("1") {
+                    write_sysfs(m, "1")?;
+                }
+            }
             if let Some(d) = dgpu_path {
                 if read_trimmed(&d).as_deref() == Some("1") {
                     write_sysfs(&d, "0").map_err(map_dgpu_write_error)?;
                 }
-            }
-            if let Some(m) = mux_path {
-                if read_trimmed(&m).as_deref() == Some("0") {
-                    pending_target = Some("hybrid".into());
-                }
-                write_sysfs(&m, "1")?;
             }
         }
         "ultimate" => {
@@ -201,9 +212,6 @@ pub fn set_gpu_mode(mode: &str, optimized_currently: bool) -> Result<(GpuState, 
                 }
             }
             if let Some(m) = mux_path {
-                if read_trimmed(&m).as_deref() != Some("0") {
-                    pending_target = Some("ultimate".into());
-                }
                 write_sysfs(&m, "0")?;
             } else {
                 return Err("Ultimate MUX switch is not supported on this laptop".into());
@@ -212,9 +220,7 @@ pub fn set_gpu_mode(mode: &str, optimized_currently: bool) -> Result<(GpuState, 
         _ => return Err(format!("Unknown GPU mode: {mode}")),
     }
 
-    let st = read_gpu_state(optimized_flag, pending_target.as_deref());
-    let persisted_pending = if st.pending_reboot { st.pending_mode.clone() } else { None };
-    Ok((st, optimized_flag, persisted_pending))
+    Ok((read_gpu_state(optimized_flag), optimized_flag))
 }
 
 pub fn set_panel_overdrive(enabled: bool) -> Result<bool, String> {

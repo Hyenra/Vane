@@ -16,13 +16,25 @@ pub struct ProfileFanCurveRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WindowState {
+    pub width: u32,
+    pub height: u32,
+    pub x: i32,
+    pub y: i32,
+    pub maximized: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppConfig {
     pub theme: String,        // "auto" | "tuf" | "rog" | "cosmic" | "obsidian" | "daylight"
     pub bg_style: String,     // "solid" | "ambient" | "translucent"
     pub language: String,     // "auto" | "tr" | "en"
     pub close_to_tray: bool,
+    #[serde(default)]
+    pub window_state: Option<WindowState>,
     pub manual_mode: bool,
-    // G-Helper AC / BAT Smart Automation
+    // AC / BAT Smart Automation
     pub ac_bat_auto: bool,
     pub ac_profile: String,
     pub bat_profile: String,
@@ -60,6 +72,7 @@ impl Default for AppConfig {
             bg_style: "ambient".into(),
             language: "auto".into(),
             close_to_tray: true,
+            window_state: None,
             manual_mode: false,
             ac_bat_auto: false,
             ac_profile: "performance".into(),

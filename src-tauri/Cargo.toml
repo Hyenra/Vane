@@ -1,6 +1,6 @@
 [package]
 name = "vane"
-version = "1.0.0"
+version = "1.2.0"
 description = "Open-source Linux hardware control center for ASUS laptops"
 authors = ["Hyenra"]
 edition = "2021"
@@ -8,6 +8,14 @@ edition = "2021"
 [lib]
 name = "vane_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "vane"
+path = "src/main.rs"
+
+[[bin]]
+name = "vaned"
+path = "src/bin/vaned.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
