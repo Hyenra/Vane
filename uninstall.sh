@@ -17,6 +17,7 @@ echo "==> Removing binaries, services, icons, and legacy rules..."
 rm -f \
   /usr/local/bin/vane \
   /usr/local/bin/vaned \
+  /usr/local/bin/vane-osd \
   /usr/bin/vane \
   /usr/bin/vane-osd \
   /run/vaned.sock \

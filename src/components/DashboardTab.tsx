@@ -113,6 +113,11 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   const fanPct = Math.min(100, (maxFanRpm / 6000) * 100);
   const batPct = telemetry.batteryPercent ?? 0;
 
+  const gpuDisplayLabel =
+    telemetry.gpuSource === "dgpu" && data.device.dgpuShortName
+      ? data.device.dgpuShortName
+      : data.device.igpuShortName || t("gauge.gpu");
+
   const gpuSubLabel =
     telemetry.gpuSource === "sleeping"
       ? t("telemetry.dgpuSleeping")
@@ -143,10 +148,10 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
 
   return (
     <div className="flex flex-1 min-h-full flex-col gap-4">
-      {/* 1. Top Row: 4 Clickable SVG Circular Gauges */}
+      {/* 1. Top Row: 4 Clickable SVG Circular Gauges with Real Hardware Names */}
       <div className="grid grid-cols-4 gap-3.5">
         <CircularGauge
-          label={t("gauge.cpu")}
+          label={data.device.cpuShortName || t("gauge.cpu")}
           valueText={telemetry.cpuTemp !== null ? `${telemetry.cpuTemp.toFixed(0)}°` : "--"}
           subText={`${telemetry.cpuFanRpm} RPM`}
           percent={cpuPct}
@@ -156,7 +161,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         />
 
         <CircularGauge
-          label={t("gauge.gpu")}
+          label={gpuDisplayLabel}
           valueText={telemetry.gpuTemp !== null ? `${telemetry.gpuTemp.toFixed(0)}°` : "--"}
           subText={gpuSubLabel}
           percent={gpuPct}

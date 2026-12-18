@@ -4,7 +4,48 @@ export interface DeviceInfo {
   boardName: string;
   sysVendor: string;
   biosVersion: string;
+  biosDate: string;
   series: string;
+  cpuShortName: string;
+  igpuShortName: string | null;
+  dgpuShortName: string | null;
+}
+
+export interface SystemInfoSnapshot {
+  productName: string;
+  boardName: string;
+  biosVersion: string;
+  biosDate: string;
+  cpuFullName: string;
+  cpuShortName: string;
+  cpuCores: number;
+  cpuThreads: number;
+  cpuFreqMhz: number;
+  cpuMaxFreqMhz: number;
+  cpuArch: string;
+  igpuName: string | null;
+  dgpuName: string | null;
+  igpuDriver: string | null;
+  dgpuDriver: string | null;
+  displayResolution: string | null;
+  ramTotalGb: number;
+  ramUsedGb: number;
+  swapTotalGb: number;
+  swapUsedGb: number;
+  rootDiskTotalGb: number;
+  rootDiskUsedGb: number;
+  batModel: string | null;
+  batDesignWh: number | null;
+  batFullWh: number | null;
+  batHealthPct: number | null;
+  batCycles: number | null;
+  batVoltageV: number | null;
+  batStatus: string;
+  osName: string;
+  kernelVersion: string;
+  desktopEnv: string;
+  sessionType: string;
+  uptimeSecs: number;
 }
 
 export interface HardwareCapabilities {
@@ -80,6 +121,7 @@ export interface ProfileFanCurveRecord {
 export type ThemeId = "auto" | "tuf" | "rog" | "cosmic" | "obsidian" | "daylight";
 export type BgStyleId = "solid" | "ambient" | "translucent";
 export type LanguageId = "auto" | "tr" | "en";
+export type OsdModeId = "vane_osd" | "native" | "off";
 export type ProfileId = "quiet" | "balanced" | "performance" | "manual";
 export type GpuModeId = "eco" | "hybrid" | "optimized" | "ultimate";
 
@@ -87,6 +129,8 @@ export interface AppConfig {
   theme: ThemeId;
   bgStyle: BgStyleId;
   language: LanguageId;
+  osdMode: OsdModeId;
+  osdKbdBrightness: boolean;
   closeToTray: boolean;
   manualMode: boolean;
   acBatAuto: boolean;

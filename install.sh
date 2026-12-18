@@ -15,6 +15,9 @@ if [[ "${EUID}" -ne 0 ]]; then
       cargo build --release --manifest-path src-tauri/Cargo.toml --bin vaned
     )
   fi
+  if [[ -d "${PROJECT_DIR}/native/osd" && ! -x "${PROJECT_DIR}/native/osd/vane-osd" ]]; then
+    make -C "${PROJECT_DIR}/native/osd" || true
+  fi
   exec sudo "$0" "$@"
 fi
 
@@ -43,6 +46,9 @@ echo "==> Installing binaries to /usr/local/bin/..."
 systemctl stop vaned.service 2>/dev/null || true
 install -Dm755 "${VANE_BIN}" /usr/local/bin/vane
 install -Dm755 "${VANED_BIN}" /usr/local/bin/vaned
+if [[ -x "${PROJECT_DIR}/native/osd/vane-osd" ]]; then
+  install -Dm755 "${PROJECT_DIR}/native/osd/vane-osd" /usr/local/bin/vane-osd
+fi
 
 echo "==> Installing systemd service /etc/systemd/system/vaned.service..."
 cat > /etc/systemd/system/vaned.service << 'EOF'

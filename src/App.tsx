@@ -1,10 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   Battery,
   Check,
   ChevronRight,
+  Cpu,
   Fan,
   Keyboard,
   LayoutDashboard,
@@ -16,6 +17,7 @@ import { AuraTab } from "./components/AuraTab";
 import { DashboardTab } from "./components/DashboardTab";
 import { FanCurvesTab } from "./components/FanCurvesTab";
 import { SettingsTab } from "./components/SettingsTab";
+import { SystemInfoTab } from "./components/SystemInfoTab";
 import { createTranslator, resolveLocale } from "./i18n";
 import type {
   AppConfig,
@@ -27,6 +29,7 @@ import type {
   HotkeyEventPayload,
   KeyboardState,
   LanguageId,
+  OsdModeId,
   PowerLimitsState,
   ProfileId,
   SystemBootstrap,
@@ -34,7 +37,7 @@ import type {
   ThemeId,
 } from "./types";
 
-type NavPageId = "dashboard" | "manual" | "aura" | "settings";
+type NavPageId = "dashboard" | "manual" | "aura" | "sysinfo" | "settings";
 
 interface StatusMsg {
   text: string;
@@ -47,6 +50,7 @@ export const App: React.FC = () => {
   const [fanFocus, setFanFocus] = useState<"cpu" | "gpu" | undefined>(undefined);
   const [lastHotkey, setLastHotkey] = useState<HotkeyEventPayload | null>(null);
   const [status, setStatus] = useState<StatusMsg>({ text: "", kind: "idle" });
+  const statusTimerRef = useRef<number | null>(null);
   const [sysPrefersLight, setSysPrefersLight] = useState<boolean>(() =>
     window.matchMedia("(prefers-color-scheme: light)").matches
   );
@@ -143,6 +147,15 @@ export const App: React.FC = () => {
 
   const t = useMemo(() => createTranslator(locale), [locale]);
 
+  useEffect(() => {
+    const p = listen<boolean>("gpu-busy-on-battery", () => {
+      setStatus({ text: t("gpu.errBusy"), kind: "error" });
+    });
+    return () => {
+      p.then((fn) => fn()).catch(() => {});
+    };
+  }, [t]);
+
   const resolvedTheme = useMemo(() => {
     const pref = data?.config.theme ?? "tuf";
     if (pref === "auto") return sysPrefersLight ? "daylight" : "tuf";
@@ -155,6 +168,13 @@ export const App: React.FC = () => {
 
   const notify = useCallback((text: string, kind: "ok" | "error" = "ok") => {
     setStatus({ text, kind });
+    if (statusTimerRef.current !== null) {
+      window.clearTimeout(statusTimerRef.current);
+    }
+    statusTimerRef.current = window.setTimeout(() => {
+      setStatus({ text: "", kind: "idle" });
+      statusTimerRef.current = null;
+    }, 4500);
   }, []);
 
   const handleSelectProfile = async (profile: ProfileId) => {
@@ -367,6 +387,8 @@ export const App: React.FC = () => {
     theme?: ThemeId;
     bgStyle?: BgStyleId;
     language?: LanguageId;
+    osdMode?: OsdModeId;
+    osdKbdBrightness?: boolean;
     closeToTray?: boolean;
     acBatAuto?: boolean;
     acProfile?: ProfileId;
@@ -376,6 +398,14 @@ export const App: React.FC = () => {
       const config = await invoke<AppConfig>("cmd_update_config", patch);
       setData((prev) => (prev ? { ...prev, config } : prev));
       notify(t("settings.saved"));
+    } catch (err) {
+      notify(String(err), "error");
+    }
+  };
+
+  const handleTestOsd = async () => {
+    try {
+      await invoke("cmd_test_osd");
     } catch (err) {
       notify(String(err), "error");
     }
@@ -442,6 +472,7 @@ export const App: React.FC = () => {
     ...(data.keyboard.supported
       ? [{ id: "aura" as NavPageId, Icon: Keyboard, labelKey: "nav.aura" }]
       : []),
+    { id: "sysinfo", Icon: Cpu, labelKey: "nav.sysinfo" },
     { id: "settings", Icon: Settings, labelKey: "nav.settings" },
   ];
 
@@ -695,12 +726,21 @@ export const App: React.FC = () => {
               />
             )}
 
+            {page === "sysinfo" && (
+              <SystemInfoTab
+                gpu={data.gpu}
+                t={t}
+                onNotify={(msg) => notify(msg)}
+              />
+            )}
+
             {page === "settings" && (
               <SettingsTab
                 data={data}
                 t={t}
                 lastHotkey={lastHotkey}
                 onUpdateConfig={handleUpdateConfig}
+                onTestOsd={handleTestOsd}
                 onToggleAutostart={handleToggleAutostart}
                 onReconnectDaemon={handleReconnectDaemon}
                 onCopyCommand={handleCopyCommand}

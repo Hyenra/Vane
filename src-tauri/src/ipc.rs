@@ -126,4 +126,5 @@ pub enum DaemonEvent {
     AuraModeCycleRequested,
     HotkeyPressed(HotkeyEventPayload),
     AcStateChanged(bool),
+    GpuBusyOnBattery,
 }

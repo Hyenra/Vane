@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { Palette, Power, Rainbow, Sparkles, Sun, Waves, Zap } from "lucide-react";
 import type { SystemBootstrap } from "../types";
 
@@ -49,6 +49,12 @@ export const AuraTab: React.FC<AuraTabProps> = ({
   onSetPowerState,
 }) => {
   const { keyboard } = data;
+  const currentHex = rgbToHex(keyboard.red, keyboard.green, keyboard.blue).toUpperCase();
+  const [hexInput, setHexInput] = useState(currentHex);
+
+  useEffect(() => {
+    setHexInput(currentHex);
+  }, [currentHex]);
 
   const effectCards = [
     { idx: 0, Icon: Sparkles, titleKey: "keyboard.modeStatic", descKey: "keyboard.modeStaticDesc" },
@@ -96,8 +102,8 @@ export const AuraTab: React.FC<AuraTabProps> = ({
         </div>
       )}
 
-      {/* 2. Brightness, Speed & Color Palette */}
-      <div className="grid flex-1 grid-cols-2 gap-3.5">
+      {/* 2. Brightness, Speed & Color Palette (natural compact height, zero vertical stretch) */}
+      <div className="grid grid-cols-2 items-start gap-3.5">
         <div className="surface-card flex flex-col gap-4 p-4">
           {/* Brightness */}
           <div>
@@ -148,16 +154,16 @@ export const AuraTab: React.FC<AuraTabProps> = ({
           )}
         </div>
 
-        {/* Color Palette & Picker */}
+        {/* Color Palette & Sleek HEX Row */}
         {keyboard.rgbSupported && (
-          <div className="surface-card flex flex-col justify-between gap-4 p-4">
+          <div className="surface-card flex flex-col gap-4 p-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5 text-[12.5px] font-semibold">
                 <Palette size={14} style={{ color: "var(--accent)" }} />
                 <span>{t("keyboard.color")}</span>
               </div>
-              <span className="font-mono-num text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-                {rgbToHex(keyboard.red, keyboard.green, keyboard.blue).toUpperCase()}
+              <span className="font-mono-num text-[11px]" style={{ color: "var(--text-muted)" }}>
+                RGB({keyboard.red}, {keyboard.green}, {keyboard.blue})
               </span>
             </div>
 
@@ -169,7 +175,7 @@ export const AuraTab: React.FC<AuraTabProps> = ({
                     key={idx}
                     type="button"
                     onClick={() => onSetRgb(keyboard.mode, r, g, b, keyboard.speed)}
-                    className="h-8 w-8 cursor-pointer rounded-full transition-transform hover:scale-110"
+                    className="h-7 w-7 cursor-pointer rounded-full transition-transform hover:scale-110"
                     style={{
                       backgroundColor: `rgb(${r}, ${g}, ${b})`,
                       outline: active
@@ -183,23 +189,57 @@ export const AuraTab: React.FC<AuraTabProps> = ({
 
               <input
                 type="color"
-                value={rgbToHex(keyboard.red, keyboard.green, keyboard.blue)}
+                value={currentHex.toLowerCase()}
                 onChange={(e) => {
                   const [r, g, b] = hexToRgb(e.target.value);
                   onSetRgb(keyboard.mode, r, g, b, keyboard.speed);
                 }}
-                className="h-8 w-10 cursor-pointer rounded-lg border-0 bg-transparent p-0"
+                className="h-7 w-9 cursor-pointer rounded-lg border-0 bg-transparent p-0"
                 title={t("keyboard.color")}
               />
             </div>
 
+            {/* Compact HEX Input + Live Color Preview Pill */}
             <div
-              className="h-2.5 w-full rounded-full"
+              className="flex items-center gap-2.5 rounded-xl px-3 py-2"
               style={{
-                backgroundColor: `rgb(${keyboard.red}, ${keyboard.green}, ${keyboard.blue})`,
-                opacity: keyboard.brightness === 0 ? 0.15 : 0.9,
+                backgroundColor: "var(--bg-well)",
+                border: "1px solid var(--border-subtle)",
               }}
-            />
+            >
+              <span
+                className="h-5 w-8 shrink-0 rounded-md"
+                style={{
+                  backgroundColor: `rgb(${keyboard.red}, ${keyboard.green}, ${keyboard.blue})`,
+                  border: "1px solid var(--border-strong)",
+                  opacity: keyboard.brightness === 0 ? 0.25 : 1,
+                }}
+              />
+              <input
+                type="text"
+                value={hexInput}
+                maxLength={7}
+                onChange={(e) => setHexInput(e.target.value.toUpperCase())}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && /^#?[0-9A-F]{6}$/i.test(hexInput.trim())) {
+                    const [r, g, b] = hexToRgb(hexInput.trim());
+                    onSetRgb(keyboard.mode, r, g, b, keyboard.speed);
+                  }
+                }}
+                onBlur={() => {
+                  if (/^#?[0-9A-F]{6}$/i.test(hexInput.trim())) {
+                    const [r, g, b] = hexToRgb(hexInput.trim());
+                    if (r !== keyboard.red || g !== keyboard.green || b !== keyboard.blue) {
+                      onSetRgb(keyboard.mode, r, g, b, keyboard.speed);
+                    }
+                  } else {
+                    setHexInput(currentHex);
+                  }
+                }}
+                className="font-mono-num w-full bg-transparent text-[12.5px] font-semibold outline-none"
+                style={{ color: "var(--text-primary)" }}
+              />
+            </div>
           </div>
         )}
       </div>

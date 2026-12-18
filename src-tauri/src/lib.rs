@@ -2,6 +2,7 @@ pub mod config;
 pub mod daemon_client;
 pub mod hardware;
 pub mod ipc;
+pub mod osd;
 
 use config::{load_config, save_config, AppConfig, ProfileFanCurveRecord, WindowState};
 use daemon_client::{send_request, spawn_event_subscriber};
@@ -15,6 +16,7 @@ use hardware::power_limits::{read_power_limits, PowerLimitsState};
 use hardware::profiles::get_active_profile;
 use hardware::sensors::{is_on_ac, read_telemetry, TelemetrySnapshot};
 use hardware::shortcuts::{get_shortcut_profile, ShortcutProfile};
+use hardware::system_info::{read_system_info, SystemInfoSnapshot};
 use hardware::{detect_capabilities, HardwareCapabilities};
 use ipc::{DaemonEvent, DaemonRequest, DaemonResponse};
 
@@ -210,6 +212,13 @@ async fn get_telemetry() -> Result<TelemetrySnapshot, String> {
     })
     .await
     .map_err(|e| format!("Telemetry task failed: {e}"))
+}
+
+#[tauri::command]
+async fn cmd_get_system_info() -> Result<SystemInfoSnapshot, String> {
+    spawn_blocking(read_system_info)
+        .await
+        .map_err(|e| format!("System info task failed: {e}"))
 }
 
 #[tauri::command]
@@ -553,6 +562,8 @@ async fn cmd_update_config(
     theme: Option<String>,
     bg_style: Option<String>,
     language: Option<String>,
+    osd_mode: Option<String>,
+    osd_kbd_brightness: Option<bool>,
     close_to_tray: Option<bool>,
     ac_bat_auto: Option<bool>,
     ac_profile: Option<String>,
@@ -569,6 +580,12 @@ async fn cmd_update_config(
     if let Some(l) = language {
         cfg.language = l;
     }
+    if let Some(om) = osd_mode {
+        cfg.osd_mode = om;
+    }
+    if let Some(okb) = osd_kbd_brightness {
+        cfg.osd_kbd_brightness = okb;
+    }
     if let Some(c) = close_to_tray {
         cfg.close_to_tray = c;
     }
@@ -583,6 +600,23 @@ async fn cmd_update_config(
     }
     save_config(&cfg)?;
     Ok(cfg.clone())
+}
+
+#[tauri::command]
+async fn cmd_test_osd(state: State<'_, AppState>) -> Result<(), String> {
+    let cfg = state.config.lock().unwrap().clone();
+    spawn_blocking(move || {
+        let lang = if cfg.language == "auto" {
+            detect_system_locale()
+        } else {
+            cfg.language.clone()
+        };
+        let prof = get_active_profile();
+        let (title, val) = osd::localized_profile_osd(&lang, &prof);
+        osd::show_osd(&cfg, title, val, &prof, None);
+    })
+    .await
+    .map_err(|e| format!("OSD test failed: {e}"))
 }
 
 #[tauri::command]
@@ -748,14 +782,24 @@ pub fn run() {
                 DaemonEvent::ToggleWindow => toggle_main_window(&app_handle),
                 DaemonEvent::ProfileChanged(prof) => {
                     if let Some(st) = app_handle.try_state::<AppState>() {
-                        let mut cfg = st.config.lock().unwrap();
-                        cfg.manual_mode = false;
-                        let _ = save_config(&cfg);
-                        apply_saved_curve_via_daemon(&cfg, &prof);
+                        let cfg_clone = {
+                            let mut cfg = st.config.lock().unwrap();
+                            cfg.manual_mode = false;
+                            let _ = save_config(&cfg);
+                            cfg.clone()
+                        };
+                        apply_saved_curve_via_daemon(&cfg_clone, &prof);
+                        let lang = if cfg_clone.language == "auto" {
+                            detect_system_locale()
+                        } else {
+                            cfg_clone.language.clone()
+                        };
+                        let (title, val) = osd::localized_profile_osd(&lang, &prof);
+                        osd::show_osd(&cfg_clone, title, val, &prof, None);
                     }
                     let _ = app_handle.emit("profile-changed", &prof);
                 }
-                DaemonEvent::KeyboardBrightnessChanged(_lvl) => {
+                DaemonEvent::KeyboardBrightnessChanged(lvl) => {
                     if let Some(st) = app_handle.try_state::<AppState>() {
                         let cfg = st.config.lock().unwrap().clone();
                         let kbd = read_keyboard_state(
@@ -764,6 +808,16 @@ pub fn run() {
                             cfg.kbd_rgb,
                             cfg.kbd_state,
                         );
+                        // Avoid overlapping COSMIC/GNOME/KDE native keyboard OSD unless user opts in
+                        if cfg.osd_kbd_brightness {
+                            let lang = if cfg.language == "auto" {
+                                detect_system_locale()
+                            } else {
+                                cfg.language.clone()
+                            };
+                            let (title, val) = osd::localized_kbd_osd(&lang, lvl);
+                            osd::show_osd(&cfg, title, &val, "kbd", Some(lvl));
+                        }
                         let _ = app_handle.emit("keyboard-changed", &kbd);
                     }
                 }
@@ -782,12 +836,21 @@ pub fn run() {
                         {
                             cfg.kbd_mode = next_mode;
                             let _ = save_config(&cfg);
+                            let cfg_clone = cfg.clone();
+                            drop(cfg);
                             let kbd = read_keyboard_state(
-                                cfg.kbd_mode,
-                                cfg.kbd_speed,
-                                cfg.kbd_rgb,
-                                cfg.kbd_state,
+                                cfg_clone.kbd_mode,
+                                cfg_clone.kbd_speed,
+                                cfg_clone.kbd_rgb,
+                                cfg_clone.kbd_state,
                             );
+                            let lang = if cfg_clone.language == "auto" {
+                                detect_system_locale()
+                            } else {
+                                cfg_clone.language.clone()
+                            };
+                            let (title, val) = osd::localized_aura_osd(&lang, next_mode);
+                            osd::show_osd(&cfg_clone, title, val, "aura", None);
                             let _ = app_handle.emit("keyboard-changed", &kbd);
                         }
                     }
@@ -827,12 +890,19 @@ pub fn run() {
                             });
                         }
                         if cfg.gpu_optimized {
-                            let _ = send_request(&DaemonRequest::SetGpuMode {
+                            if let Err(err) = send_request(&DaemonRequest::SetGpuMode {
                                 mode: "optimized".into(),
-                            });
+                            }) {
+                                if err.contains("ERR_GPU_BUSY") {
+                                    let _ = app_handle.emit("gpu-busy-on-battery", true);
+                                }
+                            }
                         }
                     }
                     let _ = app_handle.emit("ac-state-changed", now_ac);
+                }
+                DaemonEvent::GpuBusyOnBattery => {
+                    let _ = app_handle.emit("gpu-busy-on-battery", true);
                 }
             });
 
@@ -895,6 +965,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_system_bootstrap,
             get_telemetry,
+            cmd_get_system_info,
             cmd_set_profile,
             cmd_set_battery_limit,
             cmd_set_keyboard_brightness,
@@ -911,6 +982,7 @@ pub fn run() {
             cmd_apply_fan_curves,
             cmd_reset_fan_curves,
             cmd_update_config,
+            cmd_test_osd,
             cmd_set_autostart,
         ])
         .run(tauri::generate_context!())

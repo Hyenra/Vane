@@ -8,6 +8,10 @@ dist-ssr/
 src-tauri/target/
 src-tauri/gen/
 
+# Native OSD build outputs
+native/osd/build/
+native/osd/vane-osd
+
 # OS / Editor
 .DS_Store
 .vscode/

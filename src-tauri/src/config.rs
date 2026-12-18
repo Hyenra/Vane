@@ -24,12 +24,20 @@ pub struct WindowState {
     pub maximized: bool,
 }
 
+fn default_osd_mode() -> String {
+    "vane_osd".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
     pub theme: String,        // "auto" | "tuf" | "rog" | "cosmic" | "obsidian" | "daylight"
     pub bg_style: String,     // "solid" | "ambient" | "translucent"
     pub language: String,     // "auto" | "tr" | "en"
+    #[serde(default = "default_osd_mode")]
+    pub osd_mode: String,     // "vane_osd" | "native" | "off"
+    #[serde(default)]
+    pub osd_kbd_brightness: bool,
     pub close_to_tray: bool,
     #[serde(default)]
     pub window_state: Option<WindowState>,
@@ -71,6 +79,8 @@ impl Default for AppConfig {
             theme: "tuf".into(),
             bg_style: "ambient".into(),
             language: "auto".into(),
+            osd_mode: "vane_osd".into(),
+            osd_kbd_brightness: false,
             close_to_tray: true,
             window_state: None,
             manual_mode: false,

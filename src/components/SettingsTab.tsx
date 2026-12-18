@@ -4,6 +4,7 @@ import type {
   BgStyleId,
   HotkeyEventPayload,
   LanguageId,
+  OsdModeId,
   ProfileId,
   SystemBootstrap,
   ThemeId,
@@ -17,10 +18,13 @@ interface SettingsTabProps {
     theme?: ThemeId;
     bgStyle?: BgStyleId;
     language?: LanguageId;
+    osdMode?: OsdModeId;
+    osdKbdBrightness?: boolean;
     closeToTray?: boolean;
     acProfile?: ProfileId;
     batProfile?: ProfileId;
   }) => void;
+  onTestOsd: () => void;
   onToggleAutostart: (enabled: boolean) => void;
   onReconnectDaemon: () => void;
   onCopyCommand: (cmd: string) => void;
@@ -40,6 +44,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   t,
   lastHotkey,
   onUpdateConfig,
+  onTestOsd,
   onToggleAutostart,
   onReconnectDaemon,
   onCopyCommand,
@@ -47,10 +52,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const { config, daemonOnline, hotkeyListener, shortcuts, autostartEnabled } = data;
 
   return (
-    <div className="grid flex-1 min-h-full grid-cols-2 gap-4">
-      {/* Left Column: Appearance, Language, Automation */}
+    <div className="grid grid-cols-2 items-start gap-4">
+      {/* Left Column: Appearance, Language, OSD, Automation */}
       <div className="flex flex-col gap-4">
-        <div className="surface-card flex flex-1 flex-col justify-between gap-3.5 p-4">
+        <div className="surface-card flex flex-col gap-4 p-4">
           <div className="flex items-center gap-2 text-[13px] font-semibold">
             <Palette size={15} strokeWidth={1.75} style={{ color: "var(--accent)" }} />
             <span>{t("settings.appearance")}</span>
@@ -141,6 +146,73 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 </button>
               ))}
             </div>
+          </div>
+
+          {/* Hotkey OSD Mode + Test */}
+          <div>
+            <div className="mb-1.5 flex items-center justify-between text-[11px]" style={{ color: "var(--text-muted)" }}>
+              <span>{t("settings.osdMode")}</span>
+              <button
+                type="button"
+                onClick={onTestOsd}
+                className="cursor-pointer rounded-md px-2 py-0.5 text-[10.5px] font-semibold"
+                style={{
+                  backgroundColor: "var(--bg-well)",
+                  color: "var(--accent)",
+                  border: "1px solid var(--border-subtle)",
+                }}
+              >
+                {t("settings.osdTest")}
+              </button>
+            </div>
+            <div className="seg-well grid grid-cols-3 gap-1">
+              {(
+                [
+                  ["vane_osd", "settings.osdVane"],
+                  ["native", "settings.osdNative"],
+                  ["off", "settings.osdOff"],
+                ] as const
+              ).map(([id, key]) => (
+                <button
+                  key={id}
+                  type="button"
+                  data-active={config.osdMode === id}
+                  onClick={() => onUpdateConfig({ osdMode: id })}
+                  className="seg-btn cursor-pointer py-1.5 text-[11.5px]"
+                >
+                  {t(key)}
+                </button>
+              ))}
+            </div>
+
+            {config.osdMode !== "off" && (
+              <div className="mt-2.5 flex items-center justify-between gap-2">
+                <span className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                  {t("settings.osdKbdBrightness")}
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={config.osdKbdBrightness}
+                  onClick={() => onUpdateConfig({ osdKbdBrightness: !config.osdKbdBrightness })}
+                  className="relative h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors"
+                  style={{
+                    backgroundColor: config.osdKbdBrightness ? "var(--accent)" : "var(--bg-well)",
+                    border: "1px solid var(--border-subtle)",
+                  }}
+                >
+                  <span
+                    className="block h-3.5 w-3.5 rounded-full transition-transform"
+                    style={{
+                      backgroundColor: config.osdKbdBrightness
+                        ? "var(--accent-fg)"
+                        : "var(--text-secondary)",
+                      transform: config.osdKbdBrightness ? "translateX(17px)" : "translateX(2px)",
+                    }}
+                  />
+                </button>
+              </div>
+            )}
           </div>
 
           {/* AC / BAT Auto Profile Preferences */}
@@ -274,7 +346,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         </div>
 
         {/* Model Shortcuts & COSMIC CLI */}
-        <div className="surface-card flex flex-1 flex-col justify-between gap-2.5 p-4">
+        <div className="surface-card flex flex-col gap-3 p-4">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-[13px] font-semibold">
               <Keyboard size={15} strokeWidth={1.75} style={{ color: "var(--accent)" }} />

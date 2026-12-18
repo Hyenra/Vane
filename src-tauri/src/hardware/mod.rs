@@ -8,6 +8,7 @@ pub mod power_limits;
 pub mod profiles;
 pub mod sensors;
 pub mod shortcuts;
+pub mod system_info;
 
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
