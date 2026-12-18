@@ -8,6 +8,7 @@ interface FanCurveGraphProps {
   liveRpm: number;
   enabled: boolean;
   statusLabel: string;
+  highlighted?: boolean;
   onChange: (next: FanPoint[]) => void;
 }
 
@@ -89,6 +90,7 @@ export const FanCurveGraph: React.FC<FanCurveGraphProps> = ({
   liveRpm,
   enabled,
   statusLabel,
+  highlighted = false,
   onChange,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -139,12 +141,15 @@ export const FanCurveGraph: React.FC<FanCurveGraphProps> = ({
   const safetyY = pctToY(50);
 
   return (
-    <div className="surface-card p-3.5">
+    <div
+      className="surface-card flex h-full flex-col p-4"
+      style={highlighted ? { borderColor: "var(--accent)" } : undefined}
+    >
       <div className="mb-2 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <span className="text-[13px] font-semibold tracking-tight">{title}</span>
           <span
-            className="rounded-md px-1.5 py-0.5 text-[10px] font-medium"
+            className="rounded-md px-2 py-0.5 text-[10.5px] font-medium"
             style={{
               backgroundColor: enabled ? "var(--accent-soft)" : "var(--bg-well)",
               color: enabled ? "var(--accent)" : "var(--text-secondary)",
@@ -161,7 +166,7 @@ export const FanCurveGraph: React.FC<FanCurveGraphProps> = ({
       <svg
         ref={svgRef}
         viewBox={`0 0 ${VB_W} ${VB_H}`}
-        className="w-full touch-none select-none overflow-visible"
+        className="min-h-[190px] w-full flex-1 touch-none select-none overflow-visible"
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}

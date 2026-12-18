@@ -1,4 +1,4 @@
-use crate::hardware::fan_curve::{default_curve, FanPoint};
+use crate::hardware::fan_curve::{default_curves_for_profile, FanPoint};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -8,6 +8,8 @@ use std::path::PathBuf;
 #[serde(rename_all = "camelCase")]
 pub struct ProfileFanCurveRecord {
     pub enabled: bool,
+    #[serde(default)]
+    pub label: Option<String>,
     pub cpu: Vec<FanPoint>,
     pub gpu: Vec<FanPoint>,
 }
@@ -39,12 +41,14 @@ impl Default for AppConfig {
     fn default() -> Self {
         let mut saved_fan_curves = HashMap::new();
         for p in ["quiet", "balanced", "performance", "manual"] {
+            let (cpu, gpu) = default_curves_for_profile(p);
             saved_fan_curves.insert(
                 p.to_string(),
                 ProfileFanCurveRecord {
                     enabled: false,
-                    cpu: default_curve(),
-                    gpu: default_curve(),
+                    label: None,
+                    cpu,
+                    gpu,
                 },
             );
         }
@@ -75,19 +79,52 @@ pub fn config_path() -> PathBuf {
     base.join("asus-tuf-control").join("config.json")
 }
 
+fn curves_equal(a: &[FanPoint], b: &[FanPoint]) -> bool {
+    a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.temp == y.temp && x.pct == y.pct)
+}
+
 pub fn load_config() -> AppConfig {
     let path = config_path();
     if let Ok(raw) = fs::read_to_string(&path) {
         if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&raw) {
             for p in ["quiet", "balanced", "performance", "manual"] {
+                let (def_cpu, def_gpu) = default_curves_for_profile(p);
                 cfg.saved_fan_curves.entry(p.to_string()).or_insert_with(|| {
                     ProfileFanCurveRecord {
                         enabled: false,
-                        cpu: default_curve(),
-                        gpu: default_curve(),
+                        label: None,
+                        cpu: def_cpu,
+                        gpu: def_gpu,
                     }
                 });
             }
+
+            // Migrate legacy configs where quiet/balanced/performance all had identical disabled curves
+            let all_disabled_identical = match (
+                cfg.saved_fan_curves.get("quiet"),
+                cfg.saved_fan_curves.get("balanced"),
+                cfg.saved_fan_curves.get("performance"),
+            ) {
+                (Some(q), Some(b), Some(p)) => {
+                    !q.enabled
+                        && !b.enabled
+                        && !p.enabled
+                        && curves_equal(&q.cpu, &b.cpu)
+                        && curves_equal(&b.cpu, &p.cpu)
+                }
+                _ => false,
+            };
+
+            if all_disabled_identical {
+                for p in ["quiet", "balanced", "performance", "manual"] {
+                    let (def_cpu, def_gpu) = default_curves_for_profile(p);
+                    if let Some(rec) = cfg.saved_fan_curves.get_mut(p) {
+                        rec.cpu = def_cpu;
+                        rec.gpu = def_gpu;
+                    }
+                }
+            }
+
             return cfg;
         }
     }

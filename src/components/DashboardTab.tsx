@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
   BatteryCharging,
+  ChevronRight,
   Cpu,
   Fan,
   Flame,
@@ -28,6 +29,8 @@ interface DashboardTabProps {
   onSetBatteryLimit: (limit: number) => void;
   onSetKbdBrightness: (level: number) => void;
   onSetKbdRgb: (mode: number, r: number, g: number, b: number, speed: number) => void;
+  onOpenManual: (focus?: "cpu" | "gpu") => void;
+  onOpenAura: () => void;
 }
 
 const QUICK_SWATCHES: [number, number, number][] = [
@@ -47,7 +50,10 @@ const ToggleSwitch: React.FC<{ checked: boolean; onToggle: () => void }> = ({
     type="button"
     role="switch"
     aria-checked={checked}
-    onClick={onToggle}
+    onClick={(e) => {
+      e.stopPropagation();
+      onToggle();
+    }}
     className="relative h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors"
     style={{
       backgroundColor: checked ? "var(--accent)" : "var(--bg-well)",
@@ -76,6 +82,8 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   onSetBatteryLimit,
   onSetKbdBrightness,
   onSetKbdRgb,
+  onOpenManual,
+  onOpenAura,
 }) => {
   const { telemetry, capabilities, profile, gpu, batteryLimit, keyboard, powerLimits, config } =
     data;
@@ -120,9 +128,9 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
     ];
 
   return (
-    <div className="flex flex-col gap-4">
-      {/* 1. Top Row: 4 Crisp SVG Circular Gauges */}
-      <div className="grid grid-cols-4 gap-3">
+    <div className="grid h-full min-h-0 grid-rows-[auto_auto_1fr] gap-4">
+      {/* 1. Top Row: 4 Clickable SVG Circular Gauges */}
+      <div className="grid grid-cols-4 gap-3.5">
         <CircularGauge
           label={t("gauge.cpu")}
           valueText={telemetry.cpuTemp !== null ? `${telemetry.cpuTemp.toFixed(0)}°` : "--"}
@@ -130,6 +138,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
           percent={cpuPct}
           tone={cpuPct >= 88 ? "danger" : cpuPct >= 76 ? "warn" : "accent"}
           icon={<Cpu size={14} strokeWidth={1.75} />}
+          onClick={() => onOpenManual("cpu")}
         />
 
         <CircularGauge
@@ -139,6 +148,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
           percent={gpuPct}
           tone={gpuPct >= 82 ? "danger" : gpuPct >= 72 ? "warn" : "ok"}
           icon={<Gpu size={14} strokeWidth={1.75} />}
+          onClick={() => onOpenManual("gpu")}
         />
 
         <CircularGauge
@@ -148,6 +158,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
           percent={fanPct}
           tone="accent"
           icon={<Fan size={14} strokeWidth={1.75} />}
+          onClick={() => onOpenManual()}
         />
 
         <CircularGauge
@@ -175,7 +186,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
               {t(`profile.${profile}`)}
             </span>
           </div>
-          <div className="grid grid-cols-4 gap-3">
+          <div className="grid grid-cols-4 gap-3.5">
             {modeCards.map(({ id, Icon, titleKey, descKey }) => {
               const active = profile === id;
               return (
@@ -184,7 +195,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                   type="button"
                   data-active={active}
                   onClick={() => onSelectProfile(id)}
-                  className="mode-card flex cursor-pointer flex-col items-start gap-2 p-4 text-left"
+                  className="mode-card flex cursor-pointer flex-col items-start gap-2.5 p-4 text-left"
                 >
                   <div className="flex w-full items-center justify-between">
                     <div
@@ -216,8 +227,8 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         </div>
       )}
 
-      {/* 3. Bottom Row: 2x2 Action Grid */}
-      <div className="grid grid-cols-2 gap-3">
+      {/* 3. Bottom Row: Balanced 2x2 Grid that fills vertical space cleanly when maximized */}
+      <div className="grid min-h-0 grid-cols-2 grid-rows-2 gap-3.5">
         {/* GPU Mode Card */}
         {gpu.supported && (
           <div className="surface-card flex flex-col justify-between gap-3 p-4">
@@ -248,18 +259,19 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
               ))}
             </div>
 
-            <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-              {t(`gpu.${gpu.mode}Desc`)}
-            </div>
-
-            {gpu.pendingReboot && (
-              <div
-                className="rounded-lg px-2.5 py-1.5 text-[11px] font-medium"
-                style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
-              >
-                {t("gpu.rebootNotice")}
+            <div className="flex flex-col gap-1.5">
+              <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                {t(`gpu.${gpu.mode}Desc`)}
               </div>
-            )}
+              {gpu.pendingReboot && (
+                <div
+                  className="rounded-lg px-2.5 py-1.5 text-[11px] font-medium"
+                  style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+                >
+                  {t("gpu.rebootNotice")}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -276,7 +288,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                   {t("battery.subtitle")}
                 </div>
               </div>
-              <span className="font-mono-num text-[16px] font-bold" style={{ color: "var(--accent)" }}>
+              <span className="font-mono-num text-[17px] font-bold" style={{ color: "var(--accent)" }}>
                 {sliderBat}%
               </span>
             </div>
@@ -320,100 +332,118 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         )}
 
         {/* System Configuration Card */}
-        <div className="surface-card flex flex-col gap-2.5 p-4">
+        <div className="surface-card flex flex-col justify-between gap-2.5 p-4">
           <div className="text-[13px] font-semibold">{t("sys.title")}</div>
 
-          {gpu.panelOverdriveSupported && (
-            <div className="flex items-center justify-between gap-2 py-0.5">
-              <div className="flex items-center gap-2 min-w-0">
-                <Monitor size={14} style={{ color: "var(--text-secondary)", flexShrink: 0 }} />
+          <div className="flex flex-col gap-2.5">
+            {gpu.panelOverdriveSupported && (
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Monitor size={14} style={{ color: "var(--text-secondary)", flexShrink: 0 }} />
+                  <div className="min-w-0">
+                    <div className="truncate text-[12px] font-medium">{t("sys.panelOverdrive")}</div>
+                    <div className="truncate text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                      {t("sys.panelOverdriveDesc")}
+                    </div>
+                  </div>
+                </div>
+                <ToggleSwitch
+                  checked={gpu.panelOverdrive}
+                  onToggle={() => onToggleOverdrive(!gpu.panelOverdrive)}
+                />
+              </div>
+            )}
+
+            {powerLimits.cpuBoostSupported && (
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Zap size={14} style={{ color: "var(--text-secondary)", flexShrink: 0 }} />
+                  <div className="min-w-0">
+                    <div className="truncate text-[12px] font-medium">{t("sys.cpuBoost")}</div>
+                    <div className="truncate text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                      {t("sys.cpuBoostDesc")}
+                    </div>
+                  </div>
+                </div>
+                <ToggleSwitch
+                  checked={powerLimits.cpuBoost}
+                  onToggle={() => onToggleCpuBoost(!powerLimits.cpuBoost)}
+                />
+              </div>
+            )}
+
+            {powerLimits.bootSoundSupported && (
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Volume2 size={14} style={{ color: "var(--text-secondary)", flexShrink: 0 }} />
+                  <div className="min-w-0">
+                    <div className="truncate text-[12px] font-medium">{t("sys.bootSound")}</div>
+                    <div className="truncate text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                      {t("sys.bootSoundDesc")}
+                    </div>
+                  </div>
+                </div>
+                <ToggleSwitch
+                  checked={powerLimits.bootSound}
+                  onToggle={() => onToggleBootSound(!powerLimits.bootSound)}
+                />
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <BatteryCharging size={14} style={{ color: "var(--text-secondary)", flexShrink: 0 }} />
                 <div className="min-w-0">
-                  <div className="truncate text-[12px] font-medium">{t("sys.panelOverdrive")}</div>
+                  <div className="truncate text-[12px] font-medium">{t("sys.acBatAuto")}</div>
                   <div className="truncate text-[10.5px]" style={{ color: "var(--text-muted)" }}>
-                    {t("sys.panelOverdriveDesc")}
+                    {t("sys.acBatAutoDesc")}
                   </div>
                 </div>
               </div>
               <ToggleSwitch
-                checked={gpu.panelOverdrive}
-                onToggle={() => onToggleOverdrive(!gpu.panelOverdrive)}
+                checked={config.acBatAuto}
+                onToggle={() => onToggleAcBatAuto(!config.acBatAuto)}
               />
             </div>
-          )}
-
-          {powerLimits.cpuBoostSupported && (
-            <div className="flex items-center justify-between gap-2 py-0.5">
-              <div className="flex items-center gap-2 min-w-0">
-                <Zap size={14} style={{ color: "var(--text-secondary)", flexShrink: 0 }} />
-                <div className="min-w-0">
-                  <div className="truncate text-[12px] font-medium">{t("sys.cpuBoost")}</div>
-                  <div className="truncate text-[10.5px]" style={{ color: "var(--text-muted)" }}>
-                    {t("sys.cpuBoostDesc")}
-                  </div>
-                </div>
-              </div>
-              <ToggleSwitch
-                checked={powerLimits.cpuBoost}
-                onToggle={() => onToggleCpuBoost(!powerLimits.cpuBoost)}
-              />
-            </div>
-          )}
-
-          {powerLimits.bootSoundSupported && (
-            <div className="flex items-center justify-between gap-2 py-0.5">
-              <div className="flex items-center gap-2 min-w-0">
-                <Volume2 size={14} style={{ color: "var(--text-secondary)", flexShrink: 0 }} />
-                <div className="min-w-0">
-                  <div className="truncate text-[12px] font-medium">{t("sys.bootSound")}</div>
-                  <div className="truncate text-[10.5px]" style={{ color: "var(--text-muted)" }}>
-                    {t("sys.bootSoundDesc")}
-                  </div>
-                </div>
-              </div>
-              <ToggleSwitch
-                checked={powerLimits.bootSound}
-                onToggle={() => onToggleBootSound(!powerLimits.bootSound)}
-              />
-            </div>
-          )}
-
-          <div className="flex items-center justify-between gap-2 py-0.5">
-            <div className="flex items-center gap-2 min-w-0">
-              <BatteryCharging size={14} style={{ color: "var(--text-secondary)", flexShrink: 0 }} />
-              <div className="min-w-0">
-                <div className="truncate text-[12px] font-medium">{t("sys.acBatAuto")}</div>
-                <div className="truncate text-[10.5px]" style={{ color: "var(--text-muted)" }}>
-                  {t("sys.acBatAutoDesc")}
-                </div>
-              </div>
-            </div>
-            <ToggleSwitch
-              checked={config.acBatAuto}
-              onToggle={() => onToggleAcBatAuto(!config.acBatAuto)}
-            />
           </div>
         </div>
 
-        {/* Quick Keyboard Lighting Card */}
+        {/* Quick Keyboard Lighting Card (Header clicks open Aura & Keyboard tab) */}
         {keyboard.supported && (
           <div className="surface-card flex flex-col justify-between gap-3 p-4">
-            <div className="flex items-center justify-between">
+            <button
+              type="button"
+              onClick={onOpenAura}
+              className="group flex w-full cursor-pointer items-center justify-between rounded-lg text-left transition-colors"
+            >
               <div className="flex items-center gap-2 text-[13px] font-semibold">
                 <Keyboard size={15} strokeWidth={1.75} style={{ color: "var(--accent)" }} />
                 <span>{t("keyboard.quickTitle")}</span>
               </div>
-              <span className="font-mono-num text-[11px]" style={{ color: "var(--text-muted)" }}>
-                {keyboard.brightness}/{keyboard.maxBrightness}
-              </span>
-            </div>
+              <div className="flex items-center gap-1.5" style={{ color: "var(--text-muted)" }}>
+                <span className="font-mono-num text-[11px]">
+                  {keyboard.brightness}/{keyboard.maxBrightness}
+                </span>
+                <ChevronRight
+                  size={14}
+                  className="transition-transform group-hover:translate-x-0.5"
+                />
+              </div>
+            </button>
 
-            <div className="seg-well grid grid-cols-4 gap-1">
+            <div
+              className="seg-well grid grid-cols-4 gap-1"
+              onClick={(e) => e.stopPropagation()}
+            >
               {(["off", "low", "med", "high"] as const).map((k, lvl) => (
                 <button
                   key={k}
                   type="button"
                   data-active={keyboard.brightness === lvl}
-                  onClick={() => onSetKbdBrightness(lvl)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSetKbdBrightness(lvl);
+                  }}
                   className="seg-btn cursor-pointer py-1.5 text-[11.5px]"
                 >
                   {t(`keyboard.${k}`)}
@@ -422,7 +452,10 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             </div>
 
             {keyboard.rgbSupported && (
-              <div className="flex items-center justify-between gap-2">
+              <div
+                className="flex items-center justify-between gap-2"
+                onClick={(e) => e.stopPropagation()}
+              >
                 <div className="flex items-center gap-2">
                   {QUICK_SWATCHES.map(([r, g, b], i) => {
                     const isMatch = keyboard.red === r && keyboard.green === g && keyboard.blue === b;
@@ -430,7 +463,10 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                       <button
                         key={i}
                         type="button"
-                        onClick={() => onSetKbdRgb(keyboard.mode, r, g, b, keyboard.speed)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSetKbdRgb(keyboard.mode, r, g, b, keyboard.speed);
+                        }}
                         className="h-5 w-5 cursor-pointer rounded-full transition-transform hover:scale-110"
                         style={{
                           backgroundColor: `rgb(${r}, ${g}, ${b})`,
@@ -449,9 +485,10 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                       key={mk}
                       type="button"
                       data-active={keyboard.mode === idx}
-                      onClick={() =>
-                        onSetKbdRgb(idx, keyboard.red, keyboard.green, keyboard.blue, keyboard.speed)
-                      }
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSetKbdRgb(idx, keyboard.red, keyboard.green, keyboard.blue, keyboard.speed);
+                      }}
                       className="seg-btn cursor-pointer px-2 py-1 text-[10.5px]"
                     >
                       {t(`keyboard.${mk}`)}

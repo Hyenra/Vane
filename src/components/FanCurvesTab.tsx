@@ -6,7 +6,13 @@ import { FanCurveGraph } from "./FanCurveGraph";
 interface FanCurvesTabProps {
   data: SystemBootstrap;
   t: (key: string, vars?: Record<string, string | number>) => string;
-  onApplyFans: (profile: string, cpuPoints: FanPoint[] | null, gpuPoints: FanPoint[] | null) => void;
+  focusTarget?: "cpu" | "gpu";
+  onApplyFans: (
+    profile: string,
+    label: string | null,
+    cpuPoints: FanPoint[] | null,
+    gpuPoints: FanPoint[] | null
+  ) => void;
   onResetFans: (profile: string) => void;
   onApplyPowerLimits: (limits: {
     pl1Spl?: number;
@@ -15,91 +21,100 @@ interface FanCurvesTabProps {
     nvDynamicBoost?: number;
     nvTempTarget?: number;
   }) => void;
+  onResetPowerLimits: () => void;
 }
 
 const FAN_PRESETS: Record<"quiet" | "balanced" | "aggressive", { cpu: FanPoint[]; gpu: FanPoint[] }> = {
   quiet: {
     cpu: [
       { temp: 45, pct: 0 },
-      { temp: 55, pct: 10 },
-      { temp: 62, pct: 20 },
-      { temp: 70, pct: 32 },
-      { temp: 76, pct: 45 },
-      { temp: 82, pct: 55 },
-      { temp: 88, pct: 70 },
-      { temp: 94, pct: 85 },
+      { temp: 55, pct: 8 },
+      { temp: 62, pct: 16 },
+      { temp: 70, pct: 26 },
+      { temp: 76, pct: 38 },
+      { temp: 82, pct: 48 },
+      { temp: 88, pct: 64 },
+      { temp: 94, pct: 82 },
     ],
     gpu: [
       { temp: 45, pct: 0 },
-      { temp: 55, pct: 12 },
-      { temp: 62, pct: 22 },
-      { temp: 68, pct: 35 },
-      { temp: 74, pct: 48 },
-      { temp: 80, pct: 60 },
-      { temp: 86, pct: 75 },
-      { temp: 92, pct: 90 },
+      { temp: 55, pct: 10 },
+      { temp: 62, pct: 18 },
+      { temp: 68, pct: 28 },
+      { temp: 74, pct: 40 },
+      { temp: 80, pct: 52 },
+      { temp: 86, pct: 68 },
+      { temp: 92, pct: 85 },
     ],
   },
   balanced: {
     cpu: [
       { temp: 40, pct: 0 },
-      { temp: 50, pct: 18 },
-      { temp: 58, pct: 30 },
-      { temp: 65, pct: 44 },
-      { temp: 72, pct: 58 },
-      { temp: 78, pct: 72 },
-      { temp: 85, pct: 84 },
-      { temp: 92, pct: 96 },
+      { temp: 50, pct: 16 },
+      { temp: 58, pct: 28 },
+      { temp: 66, pct: 42 },
+      { temp: 72, pct: 56 },
+      { temp: 78, pct: 70 },
+      { temp: 85, pct: 82 },
+      { temp: 92, pct: 95 },
     ],
     gpu: [
       { temp: 40, pct: 0 },
-      { temp: 50, pct: 20 },
-      { temp: 58, pct: 34 },
-      { temp: 65, pct: 48 },
-      { temp: 72, pct: 62 },
-      { temp: 78, pct: 76 },
-      { temp: 85, pct: 88 },
-      { temp: 90, pct: 100 },
+      { temp: 50, pct: 18 },
+      { temp: 58, pct: 32 },
+      { temp: 66, pct: 46 },
+      { temp: 72, pct: 60 },
+      { temp: 78, pct: 74 },
+      { temp: 85, pct: 86 },
+      { temp: 92, pct: 98 },
     ],
   },
   aggressive: {
     cpu: [
-      { temp: 35, pct: 20 },
-      { temp: 45, pct: 35 },
-      { temp: 55, pct: 50 },
-      { temp: 62, pct: 65 },
-      { temp: 70, pct: 78 },
-      { temp: 76, pct: 88 },
+      { temp: 35, pct: 18 },
+      { temp: 45, pct: 32 },
+      { temp: 55, pct: 48 },
+      { temp: 64, pct: 62 },
+      { temp: 72, pct: 76 },
+      { temp: 78, pct: 88 },
       { temp: 85, pct: 96 },
       { temp: 90, pct: 100 },
     ],
     gpu: [
-      { temp: 35, pct: 22 },
-      { temp: 45, pct: 38 },
-      { temp: 55, pct: 54 },
-      { temp: 62, pct: 68 },
-      { temp: 70, pct: 82 },
-      { temp: 76, pct: 92 },
-      { temp: 85, pct: 100 },
+      { temp: 35, pct: 20 },
+      { temp: 45, pct: 36 },
+      { temp: 55, pct: 52 },
+      { temp: 64, pct: 66 },
+      { temp: 72, pct: 80 },
+      { temp: 78, pct: 90 },
+      { temp: 85, pct: 98 },
       { temp: 90, pct: 100 },
     ],
   },
 };
 
+function fallbackCurveForProfile(p: ProfileId): { cpu: FanPoint[]; gpu: FanPoint[] } {
+  if (p === "quiet") return FAN_PRESETS.quiet;
+  if (p === "performance" || p === "manual") return FAN_PRESETS.aggressive;
+  return FAN_PRESETS.balanced;
+}
+
 export const FanCurvesTab: React.FC<FanCurvesTabProps> = ({
   data,
   t,
+  focusTarget,
   onApplyFans,
   onResetFans,
   onApplyPowerLimits,
+  onResetPowerLimits,
 }) => {
   const { fanCurves, telemetry, config, profile, powerLimits } = data;
   const [editProfile, setEditProfile] = useState<ProfileId>(profile);
-  const [cpuPts, setCpuPts] = useState<FanPoint[]>(fanCurves.cpuPoints);
-  const [gpuPts, setGpuPts] = useState<FanPoint[]>(fanCurves.gpuPoints);
-  const [dirtyFans, setDirtyFans] = useState(false);
+  const [cpuPts, setCpuPts] = useState<FanPoint[]>(fallbackCurveForProfile(profile).cpu);
+  const [gpuPts, setGpuPts] = useState<FanPoint[]>(fallbackCurveForProfile(profile).gpu);
+  const [selectedPresetLabel, setSelectedPresetLabel] = useState<string | null>(null);
+  const [manuallyModified, setManuallyModified] = useState(false);
 
-  // CPU & GPU Power limit slider local state
   const [pl1, setPl1] = useState<number>(powerLimits.pl1Spl?.current ?? 45);
   const [pl2, setPl2] = useState<number>(powerLimits.pl2Sppt?.current ?? 65);
   const [pl3, setPl3] = useState<number>(powerLimits.pl3Fppt?.current ?? 80);
@@ -111,12 +126,15 @@ export const FanCurvesTab: React.FC<FanCurvesTabProps> = ({
     if (saved && saved.cpu.length === 8 && saved.gpu.length === 8) {
       setCpuPts(saved.cpu.map((p) => ({ ...p })));
       setGpuPts(saved.gpu.map((p) => ({ ...p })));
+      setSelectedPresetLabel(saved.label ?? null);
     } else {
-      setCpuPts(fanCurves.cpuPoints.map((p) => ({ ...p })));
-      setGpuPts(fanCurves.gpuPoints.map((p) => ({ ...p })));
+      const def = fallbackCurveForProfile(editProfile);
+      setCpuPts(def.cpu.map((p) => ({ ...p })));
+      setGpuPts(def.gpu.map((p) => ({ ...p })));
+      setSelectedPresetLabel(null);
     }
-    setDirtyFans(false);
-  }, [editProfile, config.savedFanCurves, fanCurves.cpuPoints, fanCurves.gpuPoints]);
+    setManuallyModified(false);
+  }, [editProfile, config.savedFanCurves]);
 
   useEffect(() => {
     if (powerLimits.pl1Spl) setPl1(powerLimits.pl1Spl.current);
@@ -134,13 +152,23 @@ export const FanCurvesTab: React.FC<FanCurvesTabProps> = ({
       powerLimits.nvTempTarget
   );
 
-  const isCustomForSelected =
+  const savedRec = config.savedFanCurves[editProfile];
+  const isCurveActive =
     (editProfile === profile && (fanCurves.cpuEnabled || fanCurves.gpuEnabled)) ||
-    Boolean(config.savedFanCurves[editProfile]?.enabled);
+    Boolean(savedRec?.enabled);
+
+  const activeCurveName = selectedPresetLabel || savedRec?.label || t(`profile.${editProfile}`);
+
+  // Clean 2-state status badge: "BIOS Otomatik" OR "Aktif Eğri: [Name]" (+ "Düzenlendi" only on manual drag)
+  const graphBadgeText = manuallyModified
+    ? t("fans.modified")
+    : isCurveActive
+      ? t("fans.statusActive", { name: activeCurveName })
+      : t("fans.statusAuto");
 
   return (
-    <div className="flex flex-col gap-4">
-      {/* Top Toolbar: Profile Selector, Armoury Presets, Reset & Apply */}
+    <div className="flex h-full min-h-0 flex-col gap-4">
+      {/* Top Toolbar: Profile Selector, Presets, Status Badge, Reset & Apply */}
       <div className="surface-card flex flex-wrap items-center justify-between gap-3 p-3.5">
         <div className="flex items-center gap-2.5">
           <span className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
@@ -168,38 +196,58 @@ export const FanCurvesTab: React.FC<FanCurvesTabProps> = ({
               ["balanced", "fans.presetBalanced"],
               ["aggressive", "fans.presetAggressive"],
             ] as const
-          ).map(([pid, key]) => (
-            <button
-              key={pid}
-              type="button"
-              onClick={() => {
-                setCpuPts(FAN_PRESETS[pid].cpu.map((p) => ({ ...p })));
-                setGpuPts(FAN_PRESETS[pid].gpu.map((p) => ({ ...p })));
-                setDirtyFans(true);
-              }}
-              className="cursor-pointer rounded-lg px-2.5 py-1.5 text-[11px] font-medium transition-colors hover:opacity-90"
-              style={{
-                backgroundColor: "var(--bg-well)",
-                color: "var(--text-secondary)",
-                border: "1px solid var(--border-subtle)",
-              }}
-            >
-              {t(key)}
-            </button>
-          ))}
+          ).map(([pid, key]) => {
+            const presetTitle = t(key);
+            const isPicked = selectedPresetLabel === presetTitle && !manuallyModified;
+            return (
+              <button
+                key={pid}
+                type="button"
+                onClick={() => {
+                  setCpuPts(FAN_PRESETS[pid].cpu.map((p) => ({ ...p })));
+                  setGpuPts(FAN_PRESETS[pid].gpu.map((p) => ({ ...p })));
+                  setSelectedPresetLabel(presetTitle);
+                  setManuallyModified(false);
+                }}
+                className="cursor-pointer rounded-lg px-2.5 py-1.5 text-[11px] font-medium transition-colors"
+                style={{
+                  backgroundColor: isPicked ? "var(--accent-soft)" : "var(--bg-well)",
+                  color: isPicked ? "var(--accent)" : "var(--text-secondary)",
+                  border: `1px solid ${isPicked ? "var(--accent)" : "var(--border-subtle)"}`,
+                }}
+              >
+                {presetTitle}
+              </button>
+            );
+          })}
         </div>
 
         <div className="flex items-center gap-2">
-          {dirtyFans && (
-            <span className="text-[11px]" style={{ color: "var(--warn)" }}>
-              {t("fans.unsaved")}
-            </span>
-          )}
+          <span
+            className="rounded-lg px-2.5 py-1 text-[11px] font-medium"
+            style={{
+              backgroundColor: manuallyModified
+                ? "rgba(234, 179, 8, 0.14)"
+                : isCurveActive
+                  ? "var(--accent-soft)"
+                  : "var(--bg-well)",
+              color: manuallyModified
+                ? "var(--warn)"
+                : isCurveActive
+                  ? "var(--accent)"
+                  : "var(--text-secondary)",
+              border: "1px solid var(--border-subtle)",
+            }}
+          >
+            {graphBadgeText}
+          </span>
+
           <button
             type="button"
             onClick={() => {
               onResetFans(editProfile);
-              setDirtyFans(false);
+              setSelectedPresetLabel(null);
+              setManuallyModified(false);
             }}
             className="flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium"
             style={{
@@ -211,18 +259,25 @@ export const FanCurvesTab: React.FC<FanCurvesTabProps> = ({
             <RotateCcw size={13} />
             <span>{t("fans.reset")}</span>
           </button>
+
           <button
             type="button"
             onClick={() => {
               onApplyFans(
                 editProfile,
+                activeCurveName,
                 fanCurves.supportedCpu ? cpuPts : null,
                 fanCurves.supportedGpu ? gpuPts : null
               );
-              setDirtyFans(false);
+              setManuallyModified(false);
             }}
-            className="flex cursor-pointer items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-[12px] font-semibold"
-            style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
+            className="flex cursor-pointer items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-[12px] font-semibold transition-transform"
+            style={{
+              backgroundColor: "var(--accent)",
+              color: "var(--accent-fg)",
+              outline: manuallyModified ? "2px solid var(--text-primary)" : "none",
+              outlineOffset: "1px",
+            }}
           >
             <Check size={13} strokeWidth={2.2} />
             <span>{t("fans.apply")}</span>
@@ -230,25 +285,29 @@ export const FanCurvesTab: React.FC<FanCurvesTabProps> = ({
         </div>
       </div>
 
-      {/* Wide Side-by-Side CPU & GPU 8-Point SVG Fan Curve Editors */}
+      {/* Wide Side-by-Side CPU & GPU 8-Point SVG Fan Curve Editors (flex-1 fills maximized height) */}
       {!fanCurves.supportedCpu && !fanCurves.supportedGpu ? (
-        <div className="surface-card flex items-center gap-2.5 p-6 text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
+        <div
+          className="surface-card flex flex-1 items-center justify-center gap-2.5 p-6 text-[12.5px]"
+          style={{ color: "var(--text-secondary)" }}
+        >
           <ShieldAlert size={18} style={{ color: "var(--warn)" }} />
           <span>{t("fans.unsupported")}</span>
         </div>
       ) : (
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid min-h-[260px] flex-1 grid-cols-2 gap-3.5">
           {fanCurves.supportedCpu && (
             <FanCurveGraph
               title={t("fans.cpuCurve")}
               points={cpuPts}
               liveTemp={telemetry.cpuTemp}
               liveRpm={telemetry.cpuFanRpm}
-              enabled={isCustomForSelected}
-              statusLabel={isCustomForSelected ? t("fans.statusCustom") : t("fans.statusAuto")}
+              enabled={isCurveActive && !manuallyModified}
+              statusLabel={graphBadgeText}
+              highlighted={focusTarget === "cpu"}
               onChange={(next) => {
                 setCpuPts(next);
-                setDirtyFans(true);
+                setManuallyModified(true);
               }}
             />
           )}
@@ -258,11 +317,12 @@ export const FanCurvesTab: React.FC<FanCurvesTabProps> = ({
               points={gpuPts}
               liveTemp={telemetry.gpuTemp}
               liveRpm={telemetry.gpuFanRpm}
-              enabled={isCustomForSelected}
-              statusLabel={isCustomForSelected ? t("fans.statusCustom") : t("fans.statusAuto")}
+              enabled={isCurveActive && !manuallyModified}
+              statusLabel={graphBadgeText}
+              highlighted={focusTarget === "gpu"}
               onChange={(next) => {
                 setGpuPts(next);
-                setDirtyFans(true);
+                setManuallyModified(true);
               }}
             />
           )}
@@ -271,7 +331,7 @@ export const FanCurvesTab: React.FC<FanCurvesTabProps> = ({
 
       {/* Safety Notice */}
       <div
-        className="flex items-center gap-2 rounded-xl px-3.5 py-2 text-[11.5px]"
+        className="flex shrink-0 items-center gap-2 rounded-xl px-3.5 py-2 text-[11.5px]"
         style={{
           backgroundColor: "var(--bg-well)",
           color: "var(--text-secondary)",
@@ -282,39 +342,56 @@ export const FanCurvesTab: React.FC<FanCurvesTabProps> = ({
         <span>{t("fans.safetyNote")}</span>
       </div>
 
-      {/* CPU & GPU Power Limits (Armoury Crate Manual Mode) */}
+      {/* CPU & GPU Power Limits with 1-Click Reset Defaults */}
       {hasPowerLimits && (
-        <div className="surface-card flex flex-col gap-3 p-4">
-          <div className="flex items-center justify-between">
+        <div className="surface-card flex shrink-0 flex-col gap-3 p-4">
+          <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-[13px] font-semibold">
               <Cpu size={15} strokeWidth={1.75} style={{ color: "var(--accent)" }} />
               <span>{t("power.title")}</span>
             </div>
-            <button
-              type="button"
-              onClick={() =>
-                onApplyPowerLimits({
-                  pl1Spl: powerLimits.pl1Spl ? pl1 : undefined,
-                  pl2Sppt: powerLimits.pl2Sppt ? pl2 : undefined,
-                  pl3Fppt: powerLimits.pl3Fppt ? pl3 : undefined,
-                  nvDynamicBoost: powerLimits.nvDynamicBoost ? nvBoost : undefined,
-                  nvTempTarget: powerLimits.nvTempTarget ? nvTemp : undefined,
-                })
-              }
-              className="flex cursor-pointer items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-[12px] font-semibold"
-              style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
-            >
-              <Check size={13} strokeWidth={2.2} />
-              <span>{t("power.apply")}</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onResetPowerLimits}
+                className="flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors"
+                style={{
+                  backgroundColor: "var(--bg-well)",
+                  color: "var(--text-secondary)",
+                  border: "1px solid var(--border-subtle)",
+                }}
+              >
+                <RotateCcw size={13} />
+                <span>{t("power.reset")}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onApplyPowerLimits({
+                    pl1Spl: powerLimits.pl1Spl ? pl1 : undefined,
+                    pl2Sppt: powerLimits.pl2Sppt ? pl2 : undefined,
+                    pl3Fppt: powerLimits.pl3Fppt ? pl3 : undefined,
+                    nvDynamicBoost: powerLimits.nvDynamicBoost ? nvBoost : undefined,
+                    nvTempTarget: powerLimits.nvTempTarget ? nvTemp : undefined,
+                  })
+                }
+                className="flex cursor-pointer items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-[12px] font-semibold"
+                style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
+              >
+                <Check size={13} strokeWidth={2.2} />
+                <span>{t("power.apply")}</span>
+              </button>
+            </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-4">
+          <div className="grid grid-cols-5 gap-4">
             {powerLimits.pl1Spl && (
               <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between text-[11.5px]">
-                  <span style={{ color: "var(--text-secondary)" }}>{t("power.spl")}</span>
-                  <span className="font-mono-num font-semibold">{pl1}W</span>
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="truncate" style={{ color: "var(--text-secondary)" }}>
+                    {t("power.spl")}
+                  </span>
+                  <span className="font-mono-num shrink-0 font-semibold">{pl1}W</span>
                 </div>
                 <input
                   type="range"
@@ -333,9 +410,11 @@ export const FanCurvesTab: React.FC<FanCurvesTabProps> = ({
 
             {powerLimits.pl2Sppt && (
               <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between text-[11.5px]">
-                  <span style={{ color: "var(--text-secondary)" }}>{t("power.sppt")}</span>
-                  <span className="font-mono-num font-semibold">{pl2}W</span>
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="truncate" style={{ color: "var(--text-secondary)" }}>
+                    {t("power.sppt")}
+                  </span>
+                  <span className="font-mono-num shrink-0 font-semibold">{pl2}W</span>
                 </div>
                 <input
                   type="range"
@@ -354,9 +433,11 @@ export const FanCurvesTab: React.FC<FanCurvesTabProps> = ({
 
             {powerLimits.pl3Fppt && (
               <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between text-[11.5px]">
-                  <span style={{ color: "var(--text-secondary)" }}>{t("power.fppt")}</span>
-                  <span className="font-mono-num font-semibold">{pl3}W</span>
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="truncate" style={{ color: "var(--text-secondary)" }}>
+                    {t("power.fppt")}
+                  </span>
+                  <span className="font-mono-num shrink-0 font-semibold">{pl3}W</span>
                 </div>
                 <input
                   type="range"
@@ -375,9 +456,11 @@ export const FanCurvesTab: React.FC<FanCurvesTabProps> = ({
 
             {powerLimits.nvDynamicBoost && (
               <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between text-[11.5px]">
-                  <span style={{ color: "var(--text-secondary)" }}>{t("power.nvBoost")}</span>
-                  <span className="font-mono-num font-semibold">{nvBoost}W</span>
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="truncate" style={{ color: "var(--text-secondary)" }}>
+                    {t("power.nvBoost")}
+                  </span>
+                  <span className="font-mono-num shrink-0 font-semibold">{nvBoost}W</span>
                 </div>
                 <input
                   type="range"
@@ -396,9 +479,11 @@ export const FanCurvesTab: React.FC<FanCurvesTabProps> = ({
 
             {powerLimits.nvTempTarget && (
               <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between text-[11.5px]">
-                  <span style={{ color: "var(--text-secondary)" }}>{t("power.nvTemp")}</span>
-                  <span className="font-mono-num font-semibold">{nvTemp}°C</span>
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="truncate" style={{ color: "var(--text-secondary)" }}>
+                    {t("power.nvTemp")}
+                  </span>
+                  <span className="font-mono-num shrink-0 font-semibold">{nvTemp}°C</span>
                 </div>
                 <input
                   type="range"

@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import {
   Battery,
   Check,
+  ChevronRight,
   Fan,
   Keyboard,
   LayoutDashboard,
@@ -43,6 +44,7 @@ interface StatusMsg {
 export const App: React.FC = () => {
   const [data, setData] = useState<SystemBootstrap | null>(null);
   const [page, setPage] = useState<NavPageId>("dashboard");
+  const [fanFocus, setFanFocus] = useState<"cpu" | "gpu" | undefined>(undefined);
   const [status, setStatus] = useState<StatusMsg>({ text: "", kind: "idle" });
   const [sysPrefersLight, setSysPrefersLight] = useState<boolean>(() =>
     window.matchMedia("(prefers-color-scheme: light)").matches
@@ -240,18 +242,20 @@ export const App: React.FC = () => {
 
   const handleApplyFanCurves = async (
     profile: string,
+    label: string | null,
     cpuPoints: FanPoint[] | null,
     gpuPoints: FanPoint[] | null
   ) => {
     try {
       const fanCurves = await invoke<FanCurveState>("cmd_apply_fan_curves", {
         profile,
+        label,
         cpuPoints,
         gpuPoints,
       });
       const fresh = await invoke<SystemBootstrap>("get_system_bootstrap");
       setData({ ...fresh, fanCurves });
-      notify(t("fans.applied", { profile: t(`profile.${profile}`) }));
+      notify(t("fans.applied", { name: label || t(`profile.${profile}`) }));
     } catch (err) {
       notify(String(err), "error");
     }
@@ -279,6 +283,16 @@ export const App: React.FC = () => {
       const powerLimits = await invoke<PowerLimitsState>("cmd_apply_power_limits", limits);
       setData((prev) => (prev ? { ...prev, powerLimits } : prev));
       notify(t("power.applied"));
+    } catch (err) {
+      notify(String(err), "error");
+    }
+  };
+
+  const handleResetPowerLimits = async () => {
+    try {
+      const powerLimits = await invoke<PowerLimitsState>("cmd_reset_power_limits");
+      setData((prev) => (prev ? { ...prev, powerLimits } : prev));
+      notify(t("power.resetDone"));
     } catch (err) {
       notify(String(err), "error");
     }
@@ -413,16 +427,24 @@ export const App: React.FC = () => {
             <span className="truncate text-[15px] font-semibold tracking-tight">
               {data.device.displayName}
             </span>
-            <span
-              className="font-mono-num shrink-0 rounded-md px-2 py-0.5 text-[11px] font-medium"
+            <button
+              type="button"
+              onClick={() => setPage("settings")}
+              title={t("nav.settings")}
+              className="font-mono-num group flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors hover:opacity-90"
               style={{
                 backgroundColor: "var(--bg-elevated)",
                 color: "var(--text-secondary)",
                 border: "1px solid var(--border-subtle)",
               }}
             >
-              {data.device.boardName}
-            </span>
+              <span>{data.device.boardName}</span>
+              <ChevronRight
+                size={12}
+                className="transition-transform group-hover:translate-x-0.5"
+                style={{ color: "var(--text-muted)" }}
+              />
+            </button>
             {biosShort && (
               <span
                 className="font-mono-num shrink-0 rounded-md px-2 py-0.5 text-[10.5px]"
@@ -505,53 +527,62 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        {/* Active Page Content */}
+        {/* Active Page Content (max-w-1440 centered, h-full flex-col fills maximized window cleanly) */}
         <main className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-          {page === "dashboard" && (
-            <DashboardTab
-              data={data}
-              t={t}
-              onSelectProfile={handleSelectProfile}
-              onSelectGpuMode={handleSelectGpuMode}
-              onToggleOverdrive={handleToggleOverdrive}
-              onToggleCpuBoost={handleToggleCpuBoost}
-              onToggleBootSound={handleToggleBootSound}
-              onToggleAcBatAuto={(enabled) => handleUpdateConfig({ acBatAuto: enabled })}
-              onSetBatteryLimit={handleSetBatteryLimit}
-              onSetKbdBrightness={handleSetKbdBrightness}
-              onSetKbdRgb={handleSetKbdRgb}
-            />
-          )}
+          <div className="mx-auto flex h-full w-full max-w-[1440px] flex-col">
+            {page === "dashboard" && (
+              <DashboardTab
+                data={data}
+                t={t}
+                onSelectProfile={handleSelectProfile}
+                onSelectGpuMode={handleSelectGpuMode}
+                onToggleOverdrive={handleToggleOverdrive}
+                onToggleCpuBoost={handleToggleCpuBoost}
+                onToggleBootSound={handleToggleBootSound}
+                onToggleAcBatAuto={(enabled) => handleUpdateConfig({ acBatAuto: enabled })}
+                onSetBatteryLimit={handleSetBatteryLimit}
+                onSetKbdBrightness={handleSetKbdBrightness}
+                onSetKbdRgb={handleSetKbdRgb}
+                onOpenManual={(focus) => {
+                  setFanFocus(focus);
+                  setPage("manual");
+                }}
+                onOpenAura={() => setPage("aura")}
+              />
+            )}
 
-          {page === "manual" && (
-            <FanCurvesTab
-              data={data}
-              t={t}
-              onApplyFans={handleApplyFanCurves}
-              onResetFans={handleResetFanCurves}
-              onApplyPowerLimits={handleApplyPowerLimits}
-            />
-          )}
+            {page === "manual" && (
+              <FanCurvesTab
+                data={data}
+                t={t}
+                focusTarget={fanFocus}
+                onApplyFans={handleApplyFanCurves}
+                onResetFans={handleResetFanCurves}
+                onApplyPowerLimits={handleApplyPowerLimits}
+                onResetPowerLimits={handleResetPowerLimits}
+              />
+            )}
 
-          {page === "aura" && (
-            <AuraTab
-              data={data}
-              t={t}
-              onSetBrightness={handleSetKbdBrightness}
-              onSetRgb={handleSetKbdRgb}
-              onSetPowerState={handleSetKbdState}
-            />
-          )}
+            {page === "aura" && (
+              <AuraTab
+                data={data}
+                t={t}
+                onSetBrightness={handleSetKbdBrightness}
+                onSetRgb={handleSetKbdRgb}
+                onSetPowerState={handleSetKbdState}
+              />
+            )}
 
-          {page === "settings" && (
-            <SettingsTab
-              data={data}
-              t={t}
-              onUpdateConfig={handleUpdateConfig}
-              onInstallUdev={handleInstallUdev}
-              onCopyCommand={handleCopyCommand}
-            />
-          )}
+            {page === "settings" && (
+              <SettingsTab
+                data={data}
+                t={t}
+                onUpdateConfig={handleUpdateConfig}
+                onInstallUdev={handleInstallUdev}
+                onCopyCommand={handleCopyCommand}
+              />
+            )}
+          </div>
         </main>
 
         {/* Quiet Status Bar (surfaces exact sysfs/permission errors cleanly) */}

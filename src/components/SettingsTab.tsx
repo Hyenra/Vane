@@ -36,10 +36,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const { config, permissions, shortcuts } = data;
 
   return (
-    <div className="grid grid-cols-2 gap-4">
+    <div className="grid h-full min-h-0 grid-cols-2 gap-4">
       {/* Left Column: Appearance, Language, Automation */}
       <div className="flex flex-col gap-4">
-        <div className="surface-card flex flex-col gap-3.5 p-4">
+        <div className="surface-card flex flex-1 flex-col justify-between gap-3.5 p-4">
           <div className="flex items-center gap-2 text-[13px] font-semibold">
             <Palette size={15} strokeWidth={1.75} style={{ color: "var(--accent)" }} />
             <span>{t("settings.appearance")}</span>
@@ -261,7 +261,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         </div>
 
         {/* Model Shortcuts & COSMIC CLI */}
-        <div className="surface-card flex flex-col gap-2.5 p-4">
+        <div className="surface-card flex flex-1 flex-col justify-between gap-2.5 p-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-[13px] font-semibold">
               <Keyboard size={15} strokeWidth={1.75} style={{ color: "var(--accent)" }} />

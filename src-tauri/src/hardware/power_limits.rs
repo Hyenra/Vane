@@ -100,6 +100,30 @@ pub fn apply_power_limits(
     Ok(read_power_limits())
 }
 
+pub fn reset_power_limits_to_defaults() -> Result<PowerLimitsState, String> {
+    let cur = read_power_limits();
+    let mut writes: Vec<(PathBuf, String)> = Vec::new();
+
+    for (name, attr) in [
+        ("ppt_pl1_spl", &cur.pl1_spl),
+        ("ppt_pl2_sppt", &cur.pl2_sppt),
+        ("ppt_pl3_fppt", &cur.pl3_fppt),
+        ("nv_dynamic_boost", &cur.nv_dynamic_boost),
+        ("nv_temp_target", &cur.nv_temp_target),
+    ] {
+        if let Some(a) = attr {
+            let safe_def = a.default_val.clamp(a.min, a.max);
+            writes.push((
+                Path::new(ARMOURY_ATTRS).join(name).join("current_value"),
+                safe_def.to_string(),
+            ));
+        }
+    }
+
+    write_sysfs_batch(&writes)?;
+    Ok(read_power_limits())
+}
+
 pub fn set_cpu_boost(enabled: bool) -> Result<bool, String> {
     let p = Path::new(CPU_BOOST_PATH);
     if !p.exists() {

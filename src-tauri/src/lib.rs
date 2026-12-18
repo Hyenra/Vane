@@ -12,7 +12,8 @@ use hardware::keyboard::{
     read_keyboard_state, set_brightness, set_rgb_mode, set_rgb_state, KeyboardState,
 };
 use hardware::power_limits::{
-    apply_power_limits, read_power_limits, set_boot_sound, set_cpu_boost, PowerLimitsState,
+    apply_power_limits, read_power_limits, reset_power_limits_to_defaults, set_boot_sound,
+    set_cpu_boost, PowerLimitsState,
 };
 use hardware::profiles::{cycle_profile, get_active_profile, set_active_profile};
 use hardware::sensors::{is_on_ac, read_telemetry, TelemetrySnapshot};
@@ -238,6 +239,11 @@ fn cmd_apply_power_limits(
 }
 
 #[tauri::command]
+fn cmd_reset_power_limits() -> Result<PowerLimitsState, String> {
+    reset_power_limits_to_defaults()
+}
+
+#[tauri::command]
 fn cmd_set_cpu_boost(enabled: bool) -> Result<bool, String> {
     set_cpu_boost(enabled)
 }
@@ -250,6 +256,7 @@ fn cmd_set_boot_sound(enabled: bool) -> Result<bool, String> {
 #[tauri::command]
 fn cmd_apply_fan_curves(
     profile: String,
+    label: Option<String>,
     cpu_points: Option<Vec<FanPoint>>,
     gpu_points: Option<Vec<FanPoint>>,
     state: State<'_, AppState>,
@@ -267,6 +274,7 @@ fn cmd_apply_fan_curves(
         profile,
         ProfileFanCurveRecord {
             enabled: true,
+            label,
             cpu: result.cpu_points.clone(),
             gpu: result.gpu_points.clone(),
         },
@@ -284,6 +292,7 @@ fn cmd_reset_fan_curves(
     let mut cfg = state.config.lock().unwrap();
     if let Some(rec) = cfg.saved_fan_curves.get_mut(&profile) {
         rec.enabled = false;
+        rec.label = None;
     }
     if profile == "manual" {
         cfg.manual_mode = false;
@@ -540,6 +549,7 @@ pub fn run() {
             cmd_set_gpu_mode,
             cmd_set_panel_overdrive,
             cmd_apply_power_limits,
+            cmd_reset_power_limits,
             cmd_set_cpu_boost,
             cmd_set_boot_sound,
             cmd_apply_fan_curves,

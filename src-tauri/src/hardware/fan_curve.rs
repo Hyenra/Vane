@@ -39,16 +39,79 @@ pub fn detect_fan_curve_support() -> (bool, bool) {
 }
 
 pub fn default_curve() -> Vec<FanPoint> {
-    vec![
-        FanPoint { temp: 40, pct: 0 },
-        FanPoint { temp: 50, pct: 15 },
-        FanPoint { temp: 58, pct: 28 },
-        FanPoint { temp: 65, pct: 40 },
-        FanPoint { temp: 72, pct: 55 },
-        FanPoint { temp: 78, pct: 68 },
-        FanPoint { temp: 85, pct: 80 },
-        FanPoint { temp: 92, pct: 95 },
-    ]
+    default_curves_for_profile("balanced").0
+}
+
+pub fn default_curves_for_profile(profile: &str) -> (Vec<FanPoint>, Vec<FanPoint>) {
+    match profile {
+        "quiet" => (
+            vec![
+                FanPoint { temp: 45, pct: 0 },
+                FanPoint { temp: 55, pct: 8 },
+                FanPoint { temp: 62, pct: 16 },
+                FanPoint { temp: 70, pct: 26 },
+                FanPoint { temp: 76, pct: 38 },
+                FanPoint { temp: 82, pct: 48 },
+                FanPoint { temp: 88, pct: 64 },
+                FanPoint { temp: 94, pct: 82 },
+            ],
+            vec![
+                FanPoint { temp: 45, pct: 0 },
+                FanPoint { temp: 55, pct: 10 },
+                FanPoint { temp: 62, pct: 18 },
+                FanPoint { temp: 68, pct: 28 },
+                FanPoint { temp: 74, pct: 40 },
+                FanPoint { temp: 80, pct: 52 },
+                FanPoint { temp: 86, pct: 68 },
+                FanPoint { temp: 92, pct: 85 },
+            ],
+        ),
+        "performance" | "manual" => (
+            vec![
+                FanPoint { temp: 35, pct: 18 },
+                FanPoint { temp: 45, pct: 32 },
+                FanPoint { temp: 55, pct: 48 },
+                FanPoint { temp: 64, pct: 62 },
+                FanPoint { temp: 72, pct: 76 },
+                FanPoint { temp: 78, pct: 88 },
+                FanPoint { temp: 85, pct: 96 },
+                FanPoint { temp: 90, pct: 100 },
+            ],
+            vec![
+                FanPoint { temp: 35, pct: 20 },
+                FanPoint { temp: 45, pct: 36 },
+                FanPoint { temp: 55, pct: 52 },
+                FanPoint { temp: 64, pct: 66 },
+                FanPoint { temp: 72, pct: 80 },
+                FanPoint { temp: 78, pct: 90 },
+                FanPoint { temp: 85, pct: 98 },
+                FanPoint { temp: 90, pct: 100 },
+            ],
+        ),
+        _ => (
+            // balanced
+            vec![
+                FanPoint { temp: 40, pct: 0 },
+                FanPoint { temp: 50, pct: 16 },
+                FanPoint { temp: 58, pct: 28 },
+                FanPoint { temp: 66, pct: 42 },
+                FanPoint { temp: 72, pct: 56 },
+                FanPoint { temp: 78, pct: 70 },
+                FanPoint { temp: 85, pct: 82 },
+                FanPoint { temp: 92, pct: 95 },
+            ],
+            vec![
+                FanPoint { temp: 40, pct: 0 },
+                FanPoint { temp: 50, pct: 18 },
+                FanPoint { temp: 58, pct: 32 },
+                FanPoint { temp: 66, pct: 46 },
+                FanPoint { temp: 72, pct: 60 },
+                FanPoint { temp: 78, pct: 74 },
+                FanPoint { temp: 85, pct: 86 },
+                FanPoint { temp: 92, pct: 98 },
+            ],
+        ),
+    }
 }
 
 /// Enforce monotonic non-decreasing temps & percentages + >=85°C thermal safety (>=50%).

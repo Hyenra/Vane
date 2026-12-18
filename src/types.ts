@@ -53,6 +53,7 @@ export interface FanPoint {
 
 export interface ProfileFanCurveRecord {
   enabled: boolean;
+  label?: string | null;
   cpu: FanPoint[];
   gpu: FanPoint[];
 }

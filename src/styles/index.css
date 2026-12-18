@@ -146,6 +146,17 @@ body,
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: 14px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.surface-card-clickable {
+  cursor: pointer;
+}
+
+.surface-card-clickable:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-elevated);
 }
 
 .app-shell[data-bg="translucent"] .surface-card {
@@ -158,7 +169,8 @@ body,
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: 14px;
-  transition: border-color 120ms ease, background-color 120ms ease;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  transition: border-color 140ms ease, background-color 140ms ease;
 }
 
 .mode-card:hover {

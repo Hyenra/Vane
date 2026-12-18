@@ -58,7 +58,7 @@ export const AuraTab: React.FC<AuraTabProps> = ({
   ];
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex h-full min-h-0 flex-col gap-4">
       {/* 1. Armoury Crate Effect Cards */}
       {keyboard.rgbSupported && (
         <div>
@@ -97,7 +97,7 @@ export const AuraTab: React.FC<AuraTabProps> = ({
       )}
 
       {/* 2. Brightness, Speed & Color Palette */}
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid flex-1 grid-cols-2 gap-3.5">
         <div className="surface-card flex flex-col gap-4 p-4">
           {/* Brightness */}
           <div>
