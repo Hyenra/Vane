@@ -1,0 +1,468 @@
+import React, { useEffect, useState } from "react";
+import {
+  BatteryCharging,
+  Cpu,
+  Fan,
+  Flame,
+  Gauge,
+  Gpu,
+  Keyboard,
+  Leaf,
+  Monitor,
+  Sliders,
+  Volume2,
+  Zap,
+} from "lucide-react";
+import type { GpuModeId, ProfileId, SystemBootstrap } from "../types";
+import { CircularGauge } from "./CircularGauge";
+
+interface DashboardTabProps {
+  data: SystemBootstrap;
+  t: (key: string, vars?: Record<string, string | number>) => string;
+  onSelectProfile: (profile: ProfileId) => void;
+  onSelectGpuMode: (mode: GpuModeId) => void;
+  onToggleOverdrive: (enabled: boolean) => void;
+  onToggleCpuBoost: (enabled: boolean) => void;
+  onToggleBootSound: (enabled: boolean) => void;
+  onToggleAcBatAuto: (enabled: boolean) => void;
+  onSetBatteryLimit: (limit: number) => void;
+  onSetKbdBrightness: (level: number) => void;
+  onSetKbdRgb: (mode: number, r: number, g: number, b: number, speed: number) => void;
+}
+
+const QUICK_SWATCHES: [number, number, number][] = [
+  [229, 142, 38],
+  [225, 29, 72],
+  [20, 184, 166],
+  [56, 189, 248],
+  [168, 85, 247],
+  [244, 244, 245],
+];
+
+const ToggleSwitch: React.FC<{ checked: boolean; onToggle: () => void }> = ({
+  checked,
+  onToggle,
+}) => (
+  <button
+    type="button"
+    role="switch"
+    aria-checked={checked}
+    onClick={onToggle}
+    className="relative h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors"
+    style={{
+      backgroundColor: checked ? "var(--accent)" : "var(--bg-well)",
+      border: "1px solid var(--border-subtle)",
+    }}
+  >
+    <span
+      className="block h-3.5 w-3.5 rounded-full transition-transform"
+      style={{
+        backgroundColor: checked ? "var(--accent-fg)" : "var(--text-secondary)",
+        transform: checked ? "translateX(17px)" : "translateX(2px)",
+      }}
+    />
+  </button>
+);
+
+export const DashboardTab: React.FC<DashboardTabProps> = ({
+  data,
+  t,
+  onSelectProfile,
+  onSelectGpuMode,
+  onToggleOverdrive,
+  onToggleCpuBoost,
+  onToggleBootSound,
+  onToggleAcBatAuto,
+  onSetBatteryLimit,
+  onSetKbdBrightness,
+  onSetKbdRgb,
+}) => {
+  const { telemetry, capabilities, profile, gpu, batteryLimit, keyboard, powerLimits, config } =
+    data;
+  const [sliderBat, setSliderBat] = useState<number>(batteryLimit ?? 80);
+
+  useEffect(() => {
+    if (batteryLimit !== null) setSliderBat(batteryLimit);
+  }, [batteryLimit]);
+
+  const cpuPct = telemetry.cpuTemp !== null ? telemetry.cpuTemp : 0;
+  const gpuPct = telemetry.gpuTemp !== null ? telemetry.gpuTemp : 0;
+  const maxFanRpm = Math.max(telemetry.cpuFanRpm, telemetry.gpuFanRpm);
+  const fanPct = Math.min(100, (maxFanRpm / 6000) * 100);
+  const batPct = telemetry.batteryPercent ?? 0;
+
+  const gpuSubLabel =
+    telemetry.gpuSource === "sleeping"
+      ? t("telemetry.dgpuSleeping")
+      : telemetry.gpuSource === "disabled"
+        ? t("telemetry.dgpuDisabled")
+        : telemetry.gpuSource === "dgpu"
+          ? t("telemetry.dgpuActive")
+          : t("telemetry.igpu");
+
+  const gpuModes: GpuModeId[] = [];
+  if (gpu.dgpuDisableSupported) gpuModes.push("eco");
+  gpuModes.push("hybrid");
+  if (gpu.dgpuDisableSupported) gpuModes.push("optimized");
+  if (gpu.muxSupported) gpuModes.push("ultimate");
+
+  const modeCards: { id: ProfileId; Icon: React.ElementType; titleKey: string; descKey: string }[] =
+    [
+      { id: "quiet", Icon: Leaf, titleKey: "profile.quiet", descKey: "profile.quietDesc" },
+      { id: "balanced", Icon: Gauge, titleKey: "profile.balanced", descKey: "profile.balancedDesc" },
+      {
+        id: "performance",
+        Icon: Flame,
+        titleKey: "profile.performance",
+        descKey: "profile.performanceDesc",
+      },
+      { id: "manual", Icon: Sliders, titleKey: "profile.manual", descKey: "profile.manualDesc" },
+    ];
+
+  return (
+    <div className="flex flex-col gap-4">
+      {/* 1. Top Row: 4 Crisp SVG Circular Gauges */}
+      <div className="grid grid-cols-4 gap-3">
+        <CircularGauge
+          label={t("gauge.cpu")}
+          valueText={telemetry.cpuTemp !== null ? `${telemetry.cpuTemp.toFixed(0)}°` : "--"}
+          subText={`${telemetry.cpuFanRpm} RPM`}
+          percent={cpuPct}
+          tone={cpuPct >= 88 ? "danger" : cpuPct >= 76 ? "warn" : "accent"}
+          icon={<Cpu size={14} strokeWidth={1.75} />}
+        />
+
+        <CircularGauge
+          label={t("gauge.gpu")}
+          valueText={telemetry.gpuTemp !== null ? `${telemetry.gpuTemp.toFixed(0)}°` : "--"}
+          subText={gpuSubLabel}
+          percent={gpuPct}
+          tone={gpuPct >= 82 ? "danger" : gpuPct >= 72 ? "warn" : "ok"}
+          icon={<Gpu size={14} strokeWidth={1.75} />}
+        />
+
+        <CircularGauge
+          label={t("gauge.fans")}
+          valueText={`${maxFanRpm}`}
+          subText={`CPU ${telemetry.cpuFanRpm} · GPU ${telemetry.gpuFanRpm}`}
+          percent={fanPct}
+          tone="accent"
+          icon={<Fan size={14} strokeWidth={1.75} />}
+        />
+
+        <CircularGauge
+          label={t("gauge.battery")}
+          valueText={telemetry.batteryPercent !== null ? `${telemetry.batteryPercent}%` : "--"}
+          subText={
+            telemetry.batteryHealth !== null
+              ? `${t("gauge.health")} ${telemetry.batteryHealth.toFixed(0)}%${
+                  telemetry.batteryVoltageV !== null ? ` · ${telemetry.batteryVoltageV.toFixed(1)}V` : ""
+                }`
+              : telemetry.batteryStatus
+          }
+          percent={batPct}
+          tone={batPct <= 20 && !telemetry.onAc ? "danger" : "ok"}
+          icon={<BatteryCharging size={14} strokeWidth={1.75} />}
+        />
+      </div>
+
+      {/* 2. Middle Row: 4 Armoury Crate Operating Mode Cards */}
+      {capabilities.profileControl && (
+        <div>
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-[12.5px] font-semibold tracking-tight">{t("profile.title")}</span>
+            <span className="font-mono-num text-[11px]" style={{ color: "var(--accent)" }}>
+              {t(`profile.${profile}`)}
+            </span>
+          </div>
+          <div className="grid grid-cols-4 gap-3">
+            {modeCards.map(({ id, Icon, titleKey, descKey }) => {
+              const active = profile === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  data-active={active}
+                  onClick={() => onSelectProfile(id)}
+                  className="mode-card flex cursor-pointer flex-col items-start gap-2 p-4 text-left"
+                >
+                  <div className="flex w-full items-center justify-between">
+                    <div
+                      className="flex h-8 w-8 items-center justify-center rounded-lg"
+                      style={{
+                        backgroundColor: active ? "var(--accent)" : "var(--bg-well)",
+                        color: active ? "var(--accent-fg)" : "var(--text-secondary)",
+                      }}
+                    >
+                      <Icon size={16} strokeWidth={1.9} />
+                    </div>
+                    {active && (
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ backgroundColor: "var(--accent)" }}
+                      />
+                    )}
+                  </div>
+                  <div>
+                    <div className="text-[13.5px] font-semibold">{t(titleKey)}</div>
+                    <div className="mt-0.5 text-[11px] leading-snug" style={{ color: "var(--text-muted)" }}>
+                      {t(descKey)}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* 3. Bottom Row: 2x2 Action Grid */}
+      <div className="grid grid-cols-2 gap-3">
+        {/* GPU Mode Card */}
+        {gpu.supported && (
+          <div className="surface-card flex flex-col justify-between gap-3 p-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-[13px] font-semibold">
+                <Gpu size={15} strokeWidth={1.75} style={{ color: "var(--accent)" }} />
+                <span>{t("gpu.title")}</span>
+              </div>
+              <span className="font-mono-num text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                {t(`gpu.${gpu.mode}`)}
+              </span>
+            </div>
+
+            <div
+              className="seg-well grid gap-1"
+              style={{ gridTemplateColumns: `repeat(${gpuModes.length}, minmax(0, 1fr))` }}
+            >
+              {gpuModes.map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  data-active={gpu.mode === m}
+                  onClick={() => onSelectGpuMode(m)}
+                  className="seg-btn cursor-pointer py-1.5 text-[12px]"
+                >
+                  {t(`gpu.${m}`)}
+                </button>
+              ))}
+            </div>
+
+            <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+              {t(`gpu.${gpu.mode}Desc`)}
+            </div>
+
+            {gpu.pendingReboot && (
+              <div
+                className="rounded-lg px-2.5 py-1.5 text-[11px] font-medium"
+                style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+              >
+                {t("gpu.rebootNotice")}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Battery Charge Limit Card */}
+        {capabilities.batteryLimit && (
+          <div className="surface-card flex flex-col justify-between gap-3 p-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="flex items-center gap-2 text-[13px] font-semibold">
+                  <BatteryCharging size={15} strokeWidth={1.75} style={{ color: "var(--ok)" }} />
+                  <span>{t("battery.title")}</span>
+                </div>
+                <div className="mt-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                  {t("battery.subtitle")}
+                </div>
+              </div>
+              <span className="font-mono-num text-[16px] font-bold" style={{ color: "var(--accent)" }}>
+                {sliderBat}%
+              </span>
+            </div>
+
+            <input
+              type="range"
+              min={60}
+              max={100}
+              step={5}
+              value={sliderBat}
+              onChange={(e) => setSliderBat(Number(e.target.value))}
+              onMouseUp={() => onSetBatteryLimit(sliderBat)}
+              onTouchEnd={() => onSetBatteryLimit(sliderBat)}
+              className="vane-slider"
+            />
+
+            <div className="grid grid-cols-3 gap-2">
+              {[60, 80, 100].map((val) => {
+                const active = batteryLimit !== null && Math.abs(batteryLimit - val) <= 2;
+                return (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => {
+                      setSliderBat(val);
+                      onSetBatteryLimit(val);
+                    }}
+                    className="font-mono-num cursor-pointer rounded-lg py-1.5 text-[12px] font-medium transition-colors"
+                    style={{
+                      backgroundColor: active ? "var(--accent-soft)" : "var(--bg-well)",
+                      color: active ? "var(--accent)" : "var(--text-secondary)",
+                      border: `1px solid ${active ? "var(--accent)" : "var(--border-subtle)"}`,
+                    }}
+                  >
+                    {val}%
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* System Configuration Card */}
+        <div className="surface-card flex flex-col gap-2.5 p-4">
+          <div className="text-[13px] font-semibold">{t("sys.title")}</div>
+
+          {gpu.panelOverdriveSupported && (
+            <div className="flex items-center justify-between gap-2 py-0.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <Monitor size={14} style={{ color: "var(--text-secondary)", flexShrink: 0 }} />
+                <div className="min-w-0">
+                  <div className="truncate text-[12px] font-medium">{t("sys.panelOverdrive")}</div>
+                  <div className="truncate text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                    {t("sys.panelOverdriveDesc")}
+                  </div>
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={gpu.panelOverdrive}
+                onToggle={() => onToggleOverdrive(!gpu.panelOverdrive)}
+              />
+            </div>
+          )}
+
+          {powerLimits.cpuBoostSupported && (
+            <div className="flex items-center justify-between gap-2 py-0.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <Zap size={14} style={{ color: "var(--text-secondary)", flexShrink: 0 }} />
+                <div className="min-w-0">
+                  <div className="truncate text-[12px] font-medium">{t("sys.cpuBoost")}</div>
+                  <div className="truncate text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                    {t("sys.cpuBoostDesc")}
+                  </div>
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={powerLimits.cpuBoost}
+                onToggle={() => onToggleCpuBoost(!powerLimits.cpuBoost)}
+              />
+            </div>
+          )}
+
+          {powerLimits.bootSoundSupported && (
+            <div className="flex items-center justify-between gap-2 py-0.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <Volume2 size={14} style={{ color: "var(--text-secondary)", flexShrink: 0 }} />
+                <div className="min-w-0">
+                  <div className="truncate text-[12px] font-medium">{t("sys.bootSound")}</div>
+                  <div className="truncate text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                    {t("sys.bootSoundDesc")}
+                  </div>
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={powerLimits.bootSound}
+                onToggle={() => onToggleBootSound(!powerLimits.bootSound)}
+              />
+            </div>
+          )}
+
+          <div className="flex items-center justify-between gap-2 py-0.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <BatteryCharging size={14} style={{ color: "var(--text-secondary)", flexShrink: 0 }} />
+              <div className="min-w-0">
+                <div className="truncate text-[12px] font-medium">{t("sys.acBatAuto")}</div>
+                <div className="truncate text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                  {t("sys.acBatAutoDesc")}
+                </div>
+              </div>
+            </div>
+            <ToggleSwitch
+              checked={config.acBatAuto}
+              onToggle={() => onToggleAcBatAuto(!config.acBatAuto)}
+            />
+          </div>
+        </div>
+
+        {/* Quick Keyboard Lighting Card */}
+        {keyboard.supported && (
+          <div className="surface-card flex flex-col justify-between gap-3 p-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-[13px] font-semibold">
+                <Keyboard size={15} strokeWidth={1.75} style={{ color: "var(--accent)" }} />
+                <span>{t("keyboard.quickTitle")}</span>
+              </div>
+              <span className="font-mono-num text-[11px]" style={{ color: "var(--text-muted)" }}>
+                {keyboard.brightness}/{keyboard.maxBrightness}
+              </span>
+            </div>
+
+            <div className="seg-well grid grid-cols-4 gap-1">
+              {(["off", "low", "med", "high"] as const).map((k, lvl) => (
+                <button
+                  key={k}
+                  type="button"
+                  data-active={keyboard.brightness === lvl}
+                  onClick={() => onSetKbdBrightness(lvl)}
+                  className="seg-btn cursor-pointer py-1.5 text-[11.5px]"
+                >
+                  {t(`keyboard.${k}`)}
+                </button>
+              ))}
+            </div>
+
+            {keyboard.rgbSupported && (
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  {QUICK_SWATCHES.map(([r, g, b], i) => {
+                    const isMatch = keyboard.red === r && keyboard.green === g && keyboard.blue === b;
+                    return (
+                      <button
+                        key={i}
+                        type="button"
+                        onClick={() => onSetKbdRgb(keyboard.mode, r, g, b, keyboard.speed)}
+                        className="h-5 w-5 cursor-pointer rounded-full transition-transform hover:scale-110"
+                        style={{
+                          backgroundColor: `rgb(${r}, ${g}, ${b})`,
+                          outline: isMatch
+                            ? "2px solid var(--text-primary)"
+                            : "1px solid var(--border-strong)",
+                          outlineOffset: isMatch ? "1px" : "0px",
+                        }}
+                      />
+                    );
+                  })}
+                </div>
+                <div className="seg-well flex items-center gap-0.5">
+                  {(["modeStatic", "modeBreathing", "modeCycle"] as const).map((mk, idx) => (
+                    <button
+                      key={mk}
+                      type="button"
+                      data-active={keyboard.mode === idx}
+                      onClick={() =>
+                        onSetKbdRgb(idx, keyboard.red, keyboard.green, keyboard.blue, keyboard.speed)
+                      }
+                      className="seg-btn cursor-pointer px-2 py-1 text-[10.5px]"
+                    >
+                      {t(`keyboard.${mk}`)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

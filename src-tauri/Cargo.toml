@@ -1,0 +1,21 @@
+[package]
+name = "vane"
+version = "1.0.0"
+description = "Open-source Linux hardware control center for ASUS laptops"
+authors = ["Hyenra"]
+edition = "2021"
+
+[lib]
+name = "vane_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "6"
+sys-locale = "0.3"

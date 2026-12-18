@@ -1,0 +1,196 @@
+use super::{find_hwmon_by_name, read_trimmed, write_sysfs_batch};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FanPoint {
+    pub temp: u8, // 30..=98 °C (ASUS EC max safe temp node)
+    pub pct: u8,  // 0..=100 %
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FanCurveState {
+    pub supported_cpu: bool,
+    pub supported_gpu: bool,
+    pub cpu_enabled: bool,
+    pub gpu_enabled: bool,
+    pub cpu_points: Vec<FanPoint>,
+    pub gpu_points: Vec<FanPoint>,
+}
+
+pub fn pct_to_pwm(pct: u8) -> u8 {
+    let clamped = pct.min(100) as f32;
+    ((clamped * 255.0) / 100.0).round().clamp(0.0, 255.0) as u8
+}
+
+pub fn pwm_to_pct(pwm: u8) -> u8 {
+    ((pwm as f32 * 100.0) / 255.0).round().clamp(0.0, 100.0) as u8
+}
+
+pub fn detect_fan_curve_support() -> (bool, bool) {
+    if let Some(hw) = find_hwmon_by_name("asus_custom_fan_curve") {
+        let cpu = hw.join("pwm1_auto_point1_temp").exists() && hw.join("pwm1_enable").exists();
+        let gpu = hw.join("pwm2_auto_point1_temp").exists() && hw.join("pwm2_enable").exists();
+        return (cpu, gpu);
+    }
+    (false, false)
+}
+
+pub fn default_curve() -> Vec<FanPoint> {
+    vec![
+        FanPoint { temp: 40, pct: 0 },
+        FanPoint { temp: 50, pct: 15 },
+        FanPoint { temp: 58, pct: 28 },
+        FanPoint { temp: 65, pct: 40 },
+        FanPoint { temp: 72, pct: 55 },
+        FanPoint { temp: 78, pct: 68 },
+        FanPoint { temp: 85, pct: 80 },
+        FanPoint { temp: 92, pct: 95 },
+    ]
+}
+
+/// Enforce monotonic non-decreasing temps & percentages + >=85°C thermal safety (>=50%).
+/// Clamps temp to 30..=98°C so ASUS EC firmware never rejects point8 with EINVAL.
+pub fn sanitize_points(points: &[FanPoint]) -> Result<Vec<FanPoint>, String> {
+    if points.len() != 8 {
+        return Err(format!("Fan curve must have exactly 8 points, got {}", points.len()));
+    }
+
+    let mut out: Vec<FanPoint> = Vec::with_capacity(8);
+    for (idx, pt) in points.iter().enumerate() {
+        let mut temp = pt.temp.clamp(30, 98);
+        let mut pct = pt.pct.min(100);
+
+        if idx > 0 {
+            let prev = &out[idx - 1];
+            if temp < prev.temp {
+                temp = prev.temp;
+            }
+            if pct < prev.pct {
+                pct = prev.pct;
+            }
+        }
+
+        if temp >= 85 && pct < 50 {
+            pct = 50;
+        }
+
+        out.push(FanPoint { temp, pct });
+    }
+    Ok(out)
+}
+
+fn read_channel_points(hw: &PathBuf, pwm_idx: u8) -> Vec<FanPoint> {
+    let mut pts = Vec::with_capacity(8);
+    for i in 1..=8 {
+        let t = read_trimmed(&hw.join(format!("pwm{pwm_idx}_auto_point{i}_temp")))
+            .and_then(|s| s.parse::<u8>().ok())
+            .unwrap_or(35 + (i * 7));
+        let raw_pwm = read_trimmed(&hw.join(format!("pwm{pwm_idx}_auto_point{i}_pwm")))
+            .and_then(|s| s.parse::<u8>().ok())
+            .unwrap_or(0);
+        pts.push(FanPoint {
+            temp: t.clamp(30, 98),
+            pct: pwm_to_pct(raw_pwm),
+        });
+    }
+    pts
+}
+
+pub fn read_fan_curves() -> FanCurveState {
+    let (supported_cpu, supported_gpu) = detect_fan_curve_support();
+    if let Some(hw) = find_hwmon_by_name("asus_custom_fan_curve") {
+        let cpu_enabled = read_trimmed(&hw.join("pwm1_enable")).as_deref() == Some("1");
+        let gpu_enabled = read_trimmed(&hw.join("pwm2_enable")).as_deref() == Some("1");
+        let cpu_points = if supported_cpu {
+            read_channel_points(&hw, 1)
+        } else {
+            default_curve()
+        };
+        let gpu_points = if supported_gpu {
+            read_channel_points(&hw, 2)
+        } else {
+            default_curve()
+        };
+        return FanCurveState {
+            supported_cpu,
+            supported_gpu,
+            cpu_enabled,
+            gpu_enabled,
+            cpu_points,
+            gpu_points,
+        };
+    }
+
+    FanCurveState {
+        supported_cpu: false,
+        supported_gpu: false,
+        cpu_enabled: false,
+        gpu_enabled: false,
+        cpu_points: default_curve(),
+        gpu_points: default_curve(),
+    }
+}
+
+pub fn apply_fan_curves(
+    cpu_points: Option<&[FanPoint]>,
+    gpu_points: Option<&[FanPoint]>,
+) -> Result<FanCurveState, String> {
+    let hw = find_hwmon_by_name("asus_custom_fan_curve")
+        .ok_or_else(|| "asus_custom_fan_curve hwmon interface not found on this laptop".to_string())?;
+
+    let mut writes: Vec<(PathBuf, String)> = Vec::new();
+
+    if let Some(asus_hw) = find_hwmon_by_name("asus") {
+        for ch in ["pwm1_enable", "pwm2_enable"] {
+            let p = asus_hw.join(ch);
+            if p.exists() && read_trimmed(&p).as_deref() == Some("0") {
+                writes.push((p, "2".into()));
+            }
+        }
+    }
+
+    if let Some(pts) = cpu_points {
+        if hw.join("pwm1_enable").exists() {
+            let safe = sanitize_points(pts)?;
+            for (idx, pt) in safe.iter().enumerate() {
+                let n = idx + 1;
+                writes.push((hw.join(format!("pwm1_auto_point{n}_temp")), pt.temp.to_string()));
+                writes.push((hw.join(format!("pwm1_auto_point{n}_pwm")), pct_to_pwm(pt.pct).to_string()));
+            }
+            writes.push((hw.join("pwm1_enable"), "1".into()));
+        }
+    }
+
+    if let Some(pts) = gpu_points {
+        if hw.join("pwm2_enable").exists() {
+            let safe = sanitize_points(pts)?;
+            for (idx, pt) in safe.iter().enumerate() {
+                let n = idx + 1;
+                writes.push((hw.join(format!("pwm2_auto_point{n}_temp")), pt.temp.to_string()));
+                writes.push((hw.join(format!("pwm2_auto_point{n}_pwm")), pct_to_pwm(pt.pct).to_string()));
+            }
+            writes.push((hw.join("pwm2_enable"), "1".into()));
+        }
+    }
+
+    write_sysfs_batch(&writes)?;
+    Ok(read_fan_curves())
+}
+
+pub fn reset_fan_curves_to_factory() -> Result<FanCurveState, String> {
+    let hw = find_hwmon_by_name("asus_custom_fan_curve")
+        .ok_or_else(|| "asus_custom_fan_curve hwmon interface not found".to_string())?;
+
+    let mut writes: Vec<(PathBuf, String)> = Vec::new();
+    for ch in ["pwm1_enable", "pwm2_enable"] {
+        let p = hw.join(ch);
+        if p.exists() {
+            writes.push((p, "2".into()));
+        }
+    }
+    write_sysfs_batch(&writes)?;
+    Ok(read_fan_curves())
+}

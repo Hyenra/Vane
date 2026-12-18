@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Vane Session Agent
-Comment=Vane hardware hotkey listener and Wayland Layer-Shell OSD
-Exec=/usr/bin/vane --background
-Icon=vane
-Terminal=false
-NoDisplay=true
-X-GNOME-Autostart-enabled=true
