@@ -26,5 +26,5 @@ pub fn set_charge_limit(limit: u8) -> Result<u8, String> {
     let path = find_threshold_path()
         .ok_or_else(|| "Battery charge threshold is not supported on this hardware".to_string())?;
     write_sysfs(&path, &clamped.to_string())?;
-    Ok(clamped)
+    Ok(get_charge_limit().unwrap_or(clamped))
 }

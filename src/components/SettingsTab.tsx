@@ -1,10 +1,18 @@
 import React from "react";
 import { CheckCircle2, Copy, Globe, Keyboard, Palette, ShieldAlert, Terminal } from "lucide-react";
-import type { BgStyleId, LanguageId, ProfileId, SystemBootstrap, ThemeId } from "../types";
+import type {
+  BgStyleId,
+  HotkeyEventPayload,
+  LanguageId,
+  ProfileId,
+  SystemBootstrap,
+  ThemeId,
+} from "../types";
 
 interface SettingsTabProps {
   data: SystemBootstrap;
   t: (key: string, vars?: Record<string, string | number>) => string;
+  lastHotkey: HotkeyEventPayload | null;
   onUpdateConfig: (patch: {
     theme?: ThemeId;
     bgStyle?: BgStyleId;
@@ -13,6 +21,7 @@ interface SettingsTabProps {
     acProfile?: ProfileId;
     batProfile?: ProfileId;
   }) => void;
+  onToggleAutostart: (enabled: boolean) => void;
   onInstallUdev: () => void;
   onCopyCommand: (cmd: string) => void;
 }
@@ -29,14 +38,16 @@ const THEME_OPTIONS: { id: ThemeId; key: string; swatch: string }[] = [
 export const SettingsTab: React.FC<SettingsTabProps> = ({
   data,
   t,
+  lastHotkey,
   onUpdateConfig,
+  onToggleAutostart,
   onInstallUdev,
   onCopyCommand,
 }) => {
-  const { config, permissions, shortcuts } = data;
+  const { config, permissions, hotkeyListener, shortcuts, autostartEnabled } = data;
 
   return (
-    <div className="grid h-full min-h-0 grid-cols-2 gap-4">
+    <div className="grid flex-1 min-h-full grid-cols-2 gap-4">
       {/* Left Column: Appearance, Language, Automation */}
       <div className="flex flex-col gap-4">
         <div className="surface-card flex flex-1 flex-col justify-between gap-3.5 p-4">
@@ -172,33 +183,60 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </div>
           </div>
 
-          {/* Close to tray */}
+          {/* Close to tray & Start on Login */}
           <div
-            className="flex items-center justify-between pt-2"
+            className="flex flex-col gap-2.5 pt-2"
             style={{ borderTop: "1px solid var(--border-subtle)" }}
           >
-            <span className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-              {t("settings.closeToTray")}
-            </span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={config.closeToTray}
-              onClick={() => onUpdateConfig({ closeToTray: !config.closeToTray })}
-              className="relative h-5 w-9 cursor-pointer rounded-full transition-colors"
-              style={{
-                backgroundColor: config.closeToTray ? "var(--accent)" : "var(--bg-well)",
-                border: "1px solid var(--border-subtle)",
-              }}
-            >
-              <span
-                className="block h-3.5 w-3.5 rounded-full transition-transform"
+            <div className="flex items-center justify-between">
+              <span className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                {t("settings.closeToTray")}
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={config.closeToTray}
+                onClick={() => onUpdateConfig({ closeToTray: !config.closeToTray })}
+                className="relative h-5 w-9 cursor-pointer rounded-full transition-colors"
                 style={{
-                  backgroundColor: config.closeToTray ? "var(--accent-fg)" : "var(--text-secondary)",
-                  transform: config.closeToTray ? "translateX(17px)" : "translateX(2px)",
+                  backgroundColor: config.closeToTray ? "var(--accent)" : "var(--bg-well)",
+                  border: "1px solid var(--border-subtle)",
                 }}
-              />
-            </button>
+              >
+                <span
+                  className="block h-3.5 w-3.5 rounded-full transition-transform"
+                  style={{
+                    backgroundColor: config.closeToTray ? "var(--accent-fg)" : "var(--text-secondary)",
+                    transform: config.closeToTray ? "translateX(17px)" : "translateX(2px)",
+                  }}
+                />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between">
+              <span className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                {t("settings.autostart")}
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autostartEnabled}
+                onClick={() => onToggleAutostart(!autostartEnabled)}
+                className="relative h-5 w-9 cursor-pointer rounded-full transition-colors"
+                style={{
+                  backgroundColor: autostartEnabled ? "var(--accent)" : "var(--bg-well)",
+                  border: "1px solid var(--border-subtle)",
+                }}
+              >
+                <span
+                  className="block h-3.5 w-3.5 rounded-full transition-transform"
+                  style={{
+                    backgroundColor: autostartEnabled ? "var(--accent-fg)" : "var(--text-secondary)",
+                    transform: autostartEnabled ? "translateX(17px)" : "translateX(2px)",
+                  }}
+                />
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -262,7 +300,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
         {/* Model Shortcuts & COSMIC CLI */}
         <div className="surface-card flex flex-1 flex-col justify-between gap-2.5 p-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-[13px] font-semibold">
               <Keyboard size={15} strokeWidth={1.75} style={{ color: "var(--accent)" }} />
               <span>{t("settings.shortcutsTitle")}</span>
@@ -270,6 +308,85 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             <span className="font-mono-num text-[11px]" style={{ color: "var(--accent)" }}>
               {shortcuts.profileName}
             </span>
+          </div>
+
+          {/* Hardware Hotkey evdev Multi-Device Listener Status + Live Key Tester */}
+          <div
+            className="flex flex-col gap-1.5 rounded-lg p-2.5 text-[11px]"
+            style={{
+              backgroundColor: "var(--bg-well)",
+              border: "1px solid var(--border-subtle)",
+            }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full"
+                  style={{
+                    backgroundColor: hotkeyListener.active
+                      ? "var(--ok)"
+                      : hotkeyListener.permissionNeeded
+                        ? "var(--warn)"
+                        : "var(--text-muted)",
+                  }}
+                />
+                <span
+                  className="truncate font-medium"
+                  style={{
+                    color: hotkeyListener.active
+                      ? "var(--ok)"
+                      : hotkeyListener.permissionNeeded
+                        ? "var(--warn)"
+                        : "var(--text-secondary)",
+                  }}
+                >
+                  {hotkeyListener.active
+                    ? t("settings.hotkeyActive")
+                    : hotkeyListener.permissionNeeded
+                      ? t("settings.hotkeyPermNeeded")
+                      : t("settings.hotkeyUnavailable")}
+                </span>
+              </div>
+              <span className="font-mono-num text-[10px]" style={{ color: "var(--text-muted)" }}>
+                {hotkeyListener.devices.length} dev
+              </span>
+            </div>
+
+            {hotkeyListener.devices.length > 0 && (
+              <div className="flex flex-col gap-1 pt-1" style={{ borderTop: "1px solid var(--border-subtle)" }}>
+                {hotkeyListener.devices.map((d) => (
+                  <div key={d.path} className="flex items-center justify-between gap-2 text-[10.5px]">
+                    <span className="truncate" style={{ color: "var(--text-secondary)" }}>
+                      {d.name}
+                    </span>
+                    <span
+                      className="font-mono-num shrink-0"
+                      style={{
+                        color: d.active ? "var(--ok)" : d.permissionNeeded ? "var(--warn)" : "var(--text-muted)",
+                      }}
+                    >
+                      {d.path}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Live Last Detected Key Indicator */}
+            <div
+              className="flex items-center justify-between gap-2 pt-1.5"
+              style={{ borderTop: "1px solid var(--border-subtle)" }}
+            >
+              <span style={{ color: "var(--text-muted)" }}>{t("settings.lastDetectedKey")}:</span>
+              <span
+                className="font-mono-num truncate font-semibold"
+                style={{ color: lastHotkey ? "var(--accent)" : "var(--text-muted)" }}
+              >
+                {lastHotkey
+                  ? `${lastHotkey.keyName} [${lastHotkey.keyCode}]`
+                  : t("settings.pressKeyHint")}
+              </span>
+            </div>
           </div>
 
           <div className="flex flex-col divide-y" style={{ borderColor: "var(--border-subtle)" }}>

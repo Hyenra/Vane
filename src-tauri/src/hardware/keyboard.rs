@@ -64,8 +64,11 @@ pub fn set_brightness(level: u8) -> Result<u8, String> {
         .and_then(|s| s.parse::<u8>().ok())
         .unwrap_or(3);
     let clamped = level.min(max_b);
-    write_sysfs(&base.join("brightness"), &clamped.to_string())?;
-    Ok(clamped)
+    let bright_path = base.join("brightness");
+    write_sysfs(&bright_path, &clamped.to_string())?;
+    Ok(read_trimmed(&bright_path)
+        .and_then(|s| s.parse::<u8>().ok())
+        .unwrap_or(clamped))
 }
 
 pub fn set_rgb_mode(mode: u8, red: u8, green: u8, blue: u8, speed: u8) -> Result<(), String> {

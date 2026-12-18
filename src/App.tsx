@@ -24,6 +24,7 @@ import type {
   FanPoint,
   GpuModeId,
   GpuState,
+  HotkeyEventPayload,
   KeyboardState,
   LanguageId,
   PermissionStatus,
@@ -45,6 +46,7 @@ export const App: React.FC = () => {
   const [data, setData] = useState<SystemBootstrap | null>(null);
   const [page, setPage] = useState<NavPageId>("dashboard");
   const [fanFocus, setFanFocus] = useState<"cpu" | "gpu" | undefined>(undefined);
+  const [lastHotkey, setLastHotkey] = useState<HotkeyEventPayload | null>(null);
   const [status, setStatus] = useState<StatusMsg>({ text: "", kind: "idle" });
   const [sysPrefersLight, setSysPrefersLight] = useState<boolean>(() =>
     window.matchMedia("(prefers-color-scheme: light)").matches
@@ -67,8 +69,10 @@ export const App: React.FC = () => {
         if (alive) setStatus({ text: String(err), kind: "error" });
       });
 
-    // Lightweight 1500ms telemetry polling
-    const interval = window.setInterval(() => {
+    // Smart 2000ms telemetry polling — completely paused while window is hidden in tray
+    let pollTimer: number | null = null;
+    const pollOnce = () => {
+      if (document.hidden) return;
       invoke<TelemetrySnapshot>("get_telemetry")
         .then((telemetry) => {
           if (alive) {
@@ -76,7 +80,30 @@ export const App: React.FC = () => {
           }
         })
         .catch(() => {});
-    }, 1500);
+    };
+
+    const startPolling = () => {
+      if (pollTimer === null && !document.hidden) {
+        pollTimer = window.setInterval(pollOnce, 2000);
+      }
+    };
+    const stopPolling = () => {
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    };
+
+    const onVisChange = () => {
+      if (document.hidden) {
+        stopPolling();
+      } else {
+        pollOnce();
+        startPolling();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisChange);
+    startPolling();
 
     const unlistenProf = listen<string>("profile-changed", (event) => {
       const nextProf = event.payload as ProfileId;
@@ -91,11 +118,22 @@ export const App: React.FC = () => {
         .catch(() => {});
     });
 
+    const unlistenKbd = listen<KeyboardState>("keyboard-changed", (event) => {
+      setData((prev) => (prev ? { ...prev, keyboard: event.payload } : prev));
+    });
+
+    const unlistenHotkey = listen<HotkeyEventPayload>("hotkey-pressed", (event) => {
+      setLastHotkey(event.payload);
+    });
+
     return () => {
       alive = false;
-      window.clearInterval(interval);
+      stopPolling();
+      document.removeEventListener("visibilitychange", onVisChange);
       unlistenProf.then((fn) => fn()).catch(() => {});
       unlistenAc.then((fn) => fn()).catch(() => {});
+      unlistenKbd.then((fn) => fn()).catch(() => {});
+      unlistenHotkey.then((fn) => fn()).catch(() => {});
     };
   }, []);
 
@@ -135,6 +173,41 @@ export const App: React.FC = () => {
       const gpu = await invoke<GpuState>("cmd_set_gpu_mode", { mode });
       setData((prev) => (prev ? { ...prev, gpu } : prev));
       notify(t("gpu.applied", { mode: t(`gpu.${mode}`) }));
+    } catch (err) {
+      const raw = String(err);
+      if (raw.includes("ERR_GPU_BUSY")) {
+        notify(t("gpu.errBusy"), "error");
+      } else if (raw.includes("ERR_GPU_PENDING_MUX")) {
+        notify(t("gpu.errPendingMux"), "error");
+      } else {
+        notify(raw, "error");
+      }
+    }
+  };
+
+  const handleCancelPendingGpu = async () => {
+    try {
+      const gpu = await invoke<GpuState>("cmd_cancel_pending_gpu");
+      setData((prev) => (prev ? { ...prev, gpu } : prev));
+      notify(t("gpu.pendingCancelled"));
+    } catch (err) {
+      notify(String(err), "error");
+    }
+  };
+
+  const handleToggleAutostart = async (enabled: boolean) => {
+    try {
+      const autostartEnabled = await invoke<boolean>("cmd_set_autostart", { enabled });
+      setData((prev) => (prev ? { ...prev, autostartEnabled } : prev));
+      notify(t("settings.saved"));
+    } catch (err) {
+      notify(String(err), "error");
+    }
+  };
+
+  const handleRebootSystem = async () => {
+    try {
+      await invoke("cmd_reboot_system");
     } catch (err) {
       notify(String(err), "error");
     }
@@ -318,8 +391,9 @@ export const App: React.FC = () => {
 
   const handleInstallUdev = async () => {
     try {
-      const permissions = await invoke<PermissionStatus>("cmd_install_udev_rules");
-      setData((prev) => (prev ? { ...prev, permissions } : prev));
+      await invoke<PermissionStatus>("cmd_install_udev_rules");
+      const fresh = await invoke<SystemBootstrap>("get_system_bootstrap");
+      setData(fresh);
       notify(t("settings.udevInstalled"));
     } catch (err) {
       notify(String(err), "error");
@@ -527,9 +601,9 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        {/* Active Page Content (max-w-1440 centered, h-full flex-col fills maximized window cleanly) */}
-        <main className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-          <div className="mx-auto flex h-full w-full max-w-[1440px] flex-col">
+        {/* Active Page Content: full width, zero dead gaps on full-screen, clean scroll on compact windows */}
+        <main className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-5">
+          <div className="flex flex-1 min-h-full w-full flex-col">
             {page === "dashboard" && (
               <DashboardTab
                 data={data}
@@ -548,6 +622,8 @@ export const App: React.FC = () => {
                   setPage("manual");
                 }}
                 onOpenAura={() => setPage("aura")}
+                onRebootSystem={handleRebootSystem}
+                onCancelPendingGpu={handleCancelPendingGpu}
               />
             )}
 
@@ -577,7 +653,9 @@ export const App: React.FC = () => {
               <SettingsTab
                 data={data}
                 t={t}
+                lastHotkey={lastHotkey}
                 onUpdateConfig={handleUpdateConfig}
+                onToggleAutostart={handleToggleAutostart}
                 onInstallUdev={handleInstallUdev}
                 onCopyCommand={handleCopyCommand}
               />

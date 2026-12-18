@@ -29,6 +29,8 @@ pub struct AppConfig {
     pub ac_kbd_brightness: u8,
     pub bat_kbd_brightness: u8,
     pub gpu_optimized: bool,
+    #[serde(default)]
+    pub pending_gpu_mode: Option<String>,
     // Keyboard Aura persistence
     pub kbd_mode: u8,
     pub kbd_speed: u8,
@@ -65,6 +67,7 @@ impl Default for AppConfig {
             ac_kbd_brightness: 2,
             bat_kbd_brightness: 0,
             gpu_optimized: false,
+            pending_gpu_mode: None,
             kbd_mode: 0,
             kbd_speed: 1,
             kbd_rgb: [229, 142, 38],

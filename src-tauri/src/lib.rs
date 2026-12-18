@@ -7,7 +7,10 @@ use hardware::dmi::{read_device_info, DeviceInfo};
 use hardware::fan_curve::{
     apply_fan_curves, read_fan_curves, reset_fan_curves_to_factory, FanCurveState, FanPoint,
 };
-use hardware::gpu::{read_gpu_state, set_gpu_mode, set_panel_overdrive, GpuState};
+use hardware::gpu::{
+    cancel_pending_gpu_mode, read_gpu_state, set_gpu_mode, set_panel_overdrive, GpuState,
+};
+use hardware::hotkeys::{probe_hotkey_status, spawn_hotkey_listener, HotkeyListenerStatus};
 use hardware::keyboard::{
     read_keyboard_state, set_brightness, set_rgb_mode, set_rgb_state, KeyboardState,
 };
@@ -21,15 +24,19 @@ use hardware::shortcuts::{get_shortcut_profile, ShortcutProfile};
 use hardware::{check_permissions, detect_capabilities, HardwareCapabilities, PermissionStatus};
 
 use serde::Serialize;
+use std::fs;
+use std::path::PathBuf;
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tauri::async_runtime::spawn_blocking;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 pub struct AppState {
     pub config: Mutex<AppConfig>,
+    pub hotkey_status: Arc<Mutex<HotkeyListenerStatus>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -38,8 +45,10 @@ pub struct SystemBootstrap {
     pub device: DeviceInfo,
     pub capabilities: HardwareCapabilities,
     pub permissions: PermissionStatus,
+    pub hotkey_listener: HotkeyListenerStatus,
     pub shortcuts: ShortcutProfile,
     pub config: AppConfig,
+    pub autostart_enabled: bool,
     pub system_locale: String,
     pub profile: String,
     pub battery_limit: Option<u8>,
@@ -73,6 +82,51 @@ fn current_exe_string() -> String {
         .unwrap_or_else(|| "vane".to_string())
 }
 
+fn autostart_file_path() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join("autostart")
+        .join("vane.desktop")
+}
+
+fn is_autostart_enabled() -> bool {
+    autostart_file_path().exists()
+}
+
+fn set_autostart_file(enabled: bool) -> Result<bool, String> {
+    let path = autostart_file_path();
+    if enabled {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("Failed to create autostart dir: {e}"))?;
+        }
+        let exe = current_exe_string();
+        let icon = dirs::data_local_dir()
+            .map(|d| d.join("icons/hicolor/256x256/apps/vane.png"))
+            .filter(|p| p.exists())
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| "vane".into());
+
+        let content = format!(
+            "[Desktop Entry]\n\
+             Type=Application\n\
+             Name=Vane\n\
+             Comment=ASUS Linux Hardware Control Center (Background Tray & Hotkeys)\n\
+             Exec={exe} --minimized\n\
+             Icon={icon}\n\
+             Terminal=false\n\
+             X-GNOME-Autostart-enabled=true\n\
+             StartupWMClass=vane\n"
+        );
+        fs::write(&path, content).map_err(|e| format!("Failed to write autostart file: {e}"))?;
+        Ok(true)
+    } else {
+        if path.exists() {
+            fs::remove_file(&path).map_err(|e| format!("Failed to remove autostart file: {e}"))?;
+        }
+        Ok(false)
+    }
+}
+
 fn apply_saved_curve_for_profile(cfg: &AppConfig, profile: &str) {
     if let Some(rec) = cfg.saved_fan_curves.get(profile) {
         if rec.enabled {
@@ -84,63 +138,105 @@ fn apply_saved_curve_for_profile(cfg: &AppConfig, profile: &str) {
 }
 
 #[tauri::command]
-fn get_system_bootstrap(state: State<'_, AppState>) -> SystemBootstrap {
-    let cfg = state.config.lock().unwrap().clone();
-    let device = read_device_info();
-    let capabilities = detect_capabilities();
-    let permissions = check_permissions();
-    let shortcuts = get_shortcut_profile(&device.series, &current_exe_string());
-    let hw_profile = get_active_profile();
-    let profile = if cfg.manual_mode {
-        "manual".into()
-    } else {
-        hw_profile
-    };
-    let battery_limit = get_charge_limit();
-    let keyboard = read_keyboard_state(cfg.kbd_mode, cfg.kbd_speed, cfg.kbd_rgb, cfg.kbd_state);
-    let gpu = read_gpu_state(cfg.gpu_optimized);
-    let fan_curves = read_fan_curves();
-    let power_limits = read_power_limits();
-    let telemetry = read_telemetry();
+async fn get_system_bootstrap(state: State<'_, AppState>) -> Result<SystemBootstrap, String> {
+    let mut cfg = state.config.lock().unwrap().clone();
+    let hk_status = state.hotkey_status.lock().unwrap().clone();
 
-    SystemBootstrap {
-        device,
-        capabilities,
-        permissions,
-        shortcuts,
-        config: cfg,
-        system_locale: detect_system_locale(),
-        profile,
-        battery_limit,
-        keyboard,
-        gpu,
-        fan_curves,
-        power_limits,
-        telemetry,
+    let (boot, clear_pending) = spawn_blocking(move || {
+        let device = read_device_info();
+        let capabilities = detect_capabilities();
+        let permissions = check_permissions();
+        let shortcuts = get_shortcut_profile(&device.series, &current_exe_string());
+        let hw_profile = get_active_profile();
+        let profile = if cfg.manual_mode {
+            "manual".into()
+        } else {
+            hw_profile
+        };
+        let battery_limit = get_charge_limit();
+        let keyboard = read_keyboard_state(cfg.kbd_mode, cfg.kbd_speed, cfg.kbd_rgb, cfg.kbd_state);
+        let gpu = read_gpu_state(cfg.gpu_optimized, cfg.pending_gpu_mode.as_deref());
+        let clear_pending = !gpu.pending_reboot && cfg.pending_gpu_mode.is_some();
+        if clear_pending {
+            cfg.pending_gpu_mode = None;
+        }
+        let fan_curves = read_fan_curves();
+        let power_limits = read_power_limits();
+        let telemetry = read_telemetry();
+        let autostart_enabled = is_autostart_enabled();
+
+        (
+            SystemBootstrap {
+                device,
+                capabilities,
+                permissions,
+                hotkey_listener: hk_status,
+                shortcuts,
+                config: cfg,
+                autostart_enabled,
+                system_locale: detect_system_locale(),
+                profile,
+                battery_limit,
+                keyboard,
+                gpu,
+                fan_curves,
+                power_limits,
+                telemetry,
+            },
+            clear_pending,
+        )
+    })
+    .await
+    .map_err(|e| format!("Bootstrap task failed: {e}"))?;
+
+    if clear_pending {
+        if let Ok(mut guard) = state.config.lock() {
+            guard.pending_gpu_mode = None;
+            let _ = save_config(&guard);
+        }
     }
+
+    Ok(boot)
 }
 
 #[tauri::command]
-fn get_telemetry() -> TelemetrySnapshot {
-    read_telemetry()
+async fn get_telemetry() -> Result<TelemetrySnapshot, String> {
+    spawn_blocking(read_telemetry)
+        .await
+        .map_err(|e| format!("Telemetry task failed: {e}"))
 }
 
 #[tauri::command]
-fn cmd_check_permissions() -> PermissionStatus {
-    check_permissions()
+async fn cmd_check_permissions() -> Result<PermissionStatus, String> {
+    spawn_blocking(check_permissions)
+        .await
+        .map_err(|e| format!("Permissions check failed: {e}"))
 }
 
 #[tauri::command]
-fn cmd_set_profile(profile: String, state: State<'_, AppState>, app: AppHandle) -> Result<String, String> {
+async fn cmd_set_profile(
+    profile: String,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<String, String> {
     let is_manual = profile == "manual";
-    let hw_target = if is_manual { "performance" } else { profile.as_str() };
-    let applied_hw = set_active_profile(hw_target)?;
+    let hw_target = if is_manual {
+        "performance".to_string()
+    } else {
+        profile.clone()
+    };
+
+    let applied_hw = spawn_blocking(move || set_active_profile(&hw_target))
+        .await
+        .map_err(|e| format!("Profile task failed: {e}"))??;
+
+    let on_ac_now = spawn_blocking(is_on_ac).await.unwrap_or(true);
 
     let cfg_clone = {
         let mut cfg = state.config.lock().unwrap();
         cfg.manual_mode = is_manual;
         if cfg.ac_bat_auto {
-            if is_on_ac() {
+            if on_ac_now {
                 cfg.ac_profile = profile.clone();
             } else {
                 cfg.bat_profile = profile.clone();
@@ -155,22 +251,34 @@ fn cmd_set_profile(profile: String, state: State<'_, AppState>, app: AppHandle) 
     } else {
         applied_hw
     };
-    apply_saved_curve_for_profile(&cfg_clone, &ui_profile);
+    let ui_for_curve = ui_profile.clone();
+    let _ = spawn_blocking(move || apply_saved_curve_for_profile(&cfg_clone, &ui_for_curve)).await;
     let _ = app.emit("profile-changed", &ui_profile);
     Ok(ui_profile)
 }
 
 #[tauri::command]
-fn cmd_set_battery_limit(limit: u8) -> Result<u8, String> {
-    set_charge_limit(limit)
+async fn cmd_set_battery_limit(limit: u8) -> Result<u8, String> {
+    spawn_blocking(move || set_charge_limit(limit))
+        .await
+        .map_err(|e| format!("Battery limit task failed: {e}"))?
 }
 
 #[tauri::command]
-fn cmd_set_keyboard_brightness(level: u8, state: State<'_, AppState>) -> Result<u8, String> {
-    let applied = set_brightness(level)?;
+async fn cmd_set_keyboard_brightness(
+    level: u8,
+    state: State<'_, AppState>,
+) -> Result<u8, String> {
+    let (applied, on_ac_now) = spawn_blocking(move || {
+        let a = set_brightness(level)?;
+        Ok::<(u8, bool), String>((a, is_on_ac()))
+    })
+    .await
+    .map_err(|e| format!("Brightness task failed: {e}"))??;
+
     let mut cfg = state.config.lock().unwrap();
     if cfg.ac_bat_auto {
-        if is_on_ac() {
+        if on_ac_now {
             cfg.ac_kbd_brightness = applied;
         } else {
             cfg.bat_kbd_brightness = applied;
@@ -181,7 +289,7 @@ fn cmd_set_keyboard_brightness(level: u8, state: State<'_, AppState>) -> Result<
 }
 
 #[tauri::command]
-fn cmd_set_keyboard_rgb(
+async fn cmd_set_keyboard_rgb(
     mode: u8,
     red: u8,
     green: u8,
@@ -189,84 +297,154 @@ fn cmd_set_keyboard_rgb(
     speed: u8,
     state: State<'_, AppState>,
 ) -> Result<KeyboardState, String> {
-    set_rgb_mode(mode, red, green, blue, speed)?;
-    let mut cfg = state.config.lock().unwrap();
-    cfg.kbd_mode = mode.min(3);
-    cfg.kbd_speed = speed.min(2);
-    cfg.kbd_rgb = [red, green, blue];
-    let _ = save_config(&cfg);
-    Ok(read_keyboard_state(cfg.kbd_mode, cfg.kbd_speed, cfg.kbd_rgb, cfg.kbd_state))
+    spawn_blocking(move || set_rgb_mode(mode, red, green, blue, speed))
+        .await
+        .map_err(|e| format!("RGB task failed: {e}"))??;
+
+    let (m, sp, rgb, st_arr) = {
+        let mut cfg = state.config.lock().unwrap();
+        cfg.kbd_mode = mode.min(3);
+        cfg.kbd_speed = speed.min(2);
+        cfg.kbd_rgb = [red, green, blue];
+        let _ = save_config(&cfg);
+        (cfg.kbd_mode, cfg.kbd_speed, cfg.kbd_rgb, cfg.kbd_state)
+    };
+
+    spawn_blocking(move || read_keyboard_state(m, sp, rgb, st_arr))
+        .await
+        .map_err(|e| format!("Keyboard read failed: {e}"))
 }
 
 #[tauri::command]
-fn cmd_set_keyboard_state(
+async fn cmd_set_keyboard_state(
     boot: bool,
     awake: bool,
     sleep: bool,
     shutdown: bool,
     state: State<'_, AppState>,
 ) -> Result<KeyboardState, String> {
-    set_rgb_state(boot, awake, sleep, shutdown)?;
-    let mut cfg = state.config.lock().unwrap();
-    cfg.kbd_state = [boot, awake, sleep, shutdown];
-    let _ = save_config(&cfg);
-    Ok(read_keyboard_state(cfg.kbd_mode, cfg.kbd_speed, cfg.kbd_rgb, cfg.kbd_state))
+    spawn_blocking(move || set_rgb_state(boot, awake, sleep, shutdown))
+        .await
+        .map_err(|e| format!("Keyboard state task failed: {e}"))??;
+
+    let (m, sp, rgb, st_arr) = {
+        let mut cfg = state.config.lock().unwrap();
+        cfg.kbd_state = [boot, awake, sleep, shutdown];
+        let _ = save_config(&cfg);
+        (cfg.kbd_mode, cfg.kbd_speed, cfg.kbd_rgb, cfg.kbd_state)
+    };
+
+    spawn_blocking(move || read_keyboard_state(m, sp, rgb, st_arr))
+        .await
+        .map_err(|e| format!("Keyboard read failed: {e}"))
 }
 
 #[tauri::command]
-fn cmd_set_gpu_mode(mode: String, state: State<'_, AppState>) -> Result<GpuState, String> {
-    let (gpu_state, opt_flag) = set_gpu_mode(&mode)?;
+async fn cmd_set_gpu_mode(mode: String, state: State<'_, AppState>) -> Result<GpuState, String> {
+    let opt_cur = state.config.lock().unwrap().gpu_optimized;
+    let (gpu_state, opt_flag, pending_mode) =
+        spawn_blocking(move || set_gpu_mode(&mode, opt_cur))
+            .await
+            .map_err(|e| format!("GPU mode task failed: {e}"))??;
+
     let mut cfg = state.config.lock().unwrap();
     cfg.gpu_optimized = opt_flag;
+    cfg.pending_gpu_mode = pending_mode;
     let _ = save_config(&cfg);
     Ok(gpu_state)
 }
 
 #[tauri::command]
-fn cmd_set_panel_overdrive(enabled: bool) -> Result<bool, String> {
-    set_panel_overdrive(enabled)
+async fn cmd_cancel_pending_gpu(state: State<'_, AppState>) -> Result<GpuState, String> {
+    let opt_cur = state.config.lock().unwrap().gpu_optimized;
+    let gpu_state = spawn_blocking(move || cancel_pending_gpu_mode(opt_cur))
+        .await
+        .map_err(|e| format!("GPU cancel task failed: {e}"))??;
+
+    let mut cfg = state.config.lock().unwrap();
+    cfg.pending_gpu_mode = None;
+    let _ = save_config(&cfg);
+    Ok(gpu_state)
 }
 
 #[tauri::command]
-fn cmd_apply_power_limits(
+async fn cmd_reboot_system() -> Result<(), String> {
+    spawn_blocking(|| {
+        Command::new("systemctl")
+            .arg("reboot")
+            .spawn()
+            .map_err(|e| format!("Failed to trigger system reboot: {e}"))?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Reboot task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn cmd_set_panel_overdrive(enabled: bool) -> Result<bool, String> {
+    spawn_blocking(move || set_panel_overdrive(enabled))
+        .await
+        .map_err(|e| format!("Panel overdrive task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn cmd_apply_power_limits(
     pl1_spl: Option<u32>,
     pl2_sppt: Option<u32>,
     pl3_fppt: Option<u32>,
     nv_dynamic_boost: Option<u32>,
     nv_temp_target: Option<u32>,
 ) -> Result<PowerLimitsState, String> {
-    apply_power_limits(pl1_spl, pl2_sppt, pl3_fppt, nv_dynamic_boost, nv_temp_target)
+    spawn_blocking(move || {
+        apply_power_limits(pl1_spl, pl2_sppt, pl3_fppt, nv_dynamic_boost, nv_temp_target)
+    })
+    .await
+    .map_err(|e| format!("Power limits task failed: {e}"))?
 }
 
 #[tauri::command]
-fn cmd_reset_power_limits() -> Result<PowerLimitsState, String> {
-    reset_power_limits_to_defaults()
+async fn cmd_reset_power_limits() -> Result<PowerLimitsState, String> {
+    spawn_blocking(reset_power_limits_to_defaults)
+        .await
+        .map_err(|e| format!("Power reset task failed: {e}"))?
 }
 
 #[tauri::command]
-fn cmd_set_cpu_boost(enabled: bool) -> Result<bool, String> {
-    set_cpu_boost(enabled)
+async fn cmd_set_cpu_boost(enabled: bool) -> Result<bool, String> {
+    spawn_blocking(move || set_cpu_boost(enabled))
+        .await
+        .map_err(|e| format!("CPU boost task failed: {e}"))?
 }
 
 #[tauri::command]
-fn cmd_set_boot_sound(enabled: bool) -> Result<bool, String> {
-    set_boot_sound(enabled)
+async fn cmd_set_boot_sound(enabled: bool) -> Result<bool, String> {
+    spawn_blocking(move || set_boot_sound(enabled))
+        .await
+        .map_err(|e| format!("Boot sound task failed: {e}"))?
 }
 
 #[tauri::command]
-fn cmd_apply_fan_curves(
+async fn cmd_apply_fan_curves(
     profile: String,
     label: Option<String>,
     cpu_points: Option<Vec<FanPoint>>,
     gpu_points: Option<Vec<FanPoint>>,
     state: State<'_, AppState>,
 ) -> Result<FanCurveState, String> {
-    let hw_target = if profile == "manual" { "performance" } else { profile.as_str() };
-    let active = get_active_profile();
-    if active != hw_target {
-        set_active_profile(hw_target)?;
-    }
-    let result = apply_fan_curves(cpu_points.as_deref(), gpu_points.as_deref())?;
+    let prof_for_hw = profile.clone();
+    let result = spawn_blocking(move || {
+        let hw_target = if prof_for_hw == "manual" {
+            "performance"
+        } else {
+            prof_for_hw.as_str()
+        };
+        if get_active_profile() != hw_target {
+            set_active_profile(hw_target)?;
+        }
+        apply_fan_curves(cpu_points.as_deref(), gpu_points.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Fan curve task failed: {e}"))??;
 
     let mut cfg = state.config.lock().unwrap();
     cfg.manual_mode = profile == "manual";
@@ -284,11 +462,14 @@ fn cmd_apply_fan_curves(
 }
 
 #[tauri::command]
-fn cmd_reset_fan_curves(
+async fn cmd_reset_fan_curves(
     profile: String,
     state: State<'_, AppState>,
 ) -> Result<FanCurveState, String> {
-    let result = reset_fan_curves_to_factory()?;
+    let result = spawn_blocking(reset_fan_curves_to_factory)
+        .await
+        .map_err(|e| format!("Fan reset task failed: {e}"))??;
+
     let mut cfg = state.config.lock().unwrap();
     if let Some(rec) = cfg.saved_fan_curves.get_mut(&profile) {
         rec.enabled = false;
@@ -302,7 +483,7 @@ fn cmd_reset_fan_curves(
 }
 
 #[tauri::command]
-fn cmd_update_config(
+async fn cmd_update_config(
     theme: Option<String>,
     bg_style: Option<String>,
     language: Option<String>,
@@ -338,47 +519,49 @@ fn cmd_update_config(
     Ok(cfg.clone())
 }
 
-const UDEV_RULE_CONTENT: &str = r#"# Vane — ASUS Linux Control Center udev permissions (wheel group + uaccess)
-ACTION=="add|change", SUBSYSTEM=="platform", KERNEL=="asus-nb-wmi", TAG+="uaccess", RUN+="/bin/sh -c 'chgrp wheel /sys/devices/platform/asus-nb-wmi/throttle_thermal_policy /sys/devices/platform/asus-nb-wmi/gpu_mux_mode /sys/devices/platform/asus-nb-wmi/dgpu_disable /sys/devices/platform/asus-nb-wmi/panel_od /sys/devices/platform/asus-nb-wmi/platform-profile/*/profile /sys/firmware/acpi/platform_profile 2>/dev/null || true; chmod 664 /sys/devices/platform/asus-nb-wmi/throttle_thermal_policy /sys/devices/platform/asus-nb-wmi/gpu_mux_mode /sys/devices/platform/asus-nb-wmi/dgpu_disable /sys/devices/platform/asus-nb-wmi/panel_od /sys/devices/platform/asus-nb-wmi/platform-profile/*/profile /sys/firmware/acpi/platform_profile 2>/dev/null || true'"
-ACTION=="add|change", SUBSYSTEM=="firmware-attributes", KERNEL=="asus-armoury", TAG+="uaccess", RUN+="/bin/sh -c 'chgrp wheel /sys/class/firmware-attributes/asus-armoury/attributes/*/current_value 2>/dev/null || true; chmod 664 /sys/class/firmware-attributes/asus-armoury/attributes/*/current_value 2>/dev/null || true'"
-ACTION=="add|change", SUBSYSTEM=="hwmon", ATTR{name}=="asus_custom_fan_curve", TAG+="uaccess", RUN+="/bin/sh -c 'chgrp wheel /sys%p/pwm* 2>/dev/null || true; chmod 664 /sys%p/pwm* 2>/dev/null || true'"
-ACTION=="add|change", SUBSYSTEM=="hwmon", ATTR{name}=="asus", TAG+="uaccess", RUN+="/bin/sh -c 'chgrp wheel /sys%p/pwm*_enable 2>/dev/null || true; chmod 664 /sys%p/pwm*_enable 2>/dev/null || true'"
-ACTION=="add|change", SUBSYSTEM=="power_supply", KERNEL=="BAT*", TAG+="uaccess", RUN+="/bin/sh -c 'chgrp wheel /sys%p/charge_control_end_threshold 2>/dev/null || true; chmod 664 /sys%p/charge_control_end_threshold 2>/dev/null || true'"
-ACTION=="add|change", SUBSYSTEM=="leds", KERNEL=="asus::kbd_backlight", TAG+="uaccess", RUN+="/bin/sh -c 'chgrp wheel /sys%p/brightness /sys%p/kbd_rgb_mode /sys%p/kbd_rgb_state 2>/dev/null || true; chmod 664 /sys%p/brightness /sys%p/kbd_rgb_mode /sys%p/kbd_rgb_state 2>/dev/null || true'"
-ACTION=="add|change", SUBSYSTEM=="cpu", KERNEL=="cpu0", TAG+="uaccess", RUN+="/bin/sh -c 'chgrp wheel /sys/devices/system/cpu/cpufreq/boost 2>/dev/null || true; chmod 664 /sys/devices/system/cpu/cpufreq/boost 2>/dev/null || true'"
-"#;
+#[tauri::command]
+async fn cmd_set_autostart(enabled: bool) -> Result<bool, String> {
+    spawn_blocking(move || set_autostart_file(enabled))
+        .await
+        .map_err(|e| format!("Autostart task failed: {e}"))?
+}
 
 #[tauri::command]
-fn cmd_install_udev_rules() -> Result<PermissionStatus, String> {
-    let escaped = UDEV_RULE_CONTENT.replace('\'', "'\\''");
-    let script = format!(
-        "set -e\n\
-        if systemctl is-active --quiet vaned.service 2>/dev/null; then systemctl disable --now vaned.service 2>/dev/null || true; fi\n\
-        printf '%s' '{}' > /etc/udev/rules.d/90-vane-asus.rules\n\
-        udevadm control --reload-rules\n\
-        udevadm trigger --subsystem-match=platform --subsystem-match=hwmon --subsystem-match=power_supply --subsystem-match=leds --subsystem-match=firmware-attributes --subsystem-match=cpu\n\
-        chgrp wheel /sys/firmware/acpi/platform_profile /sys/devices/system/cpu/cpufreq/boost /sys/class/firmware-attributes/asus-armoury/attributes/*/current_value /sys/class/power_supply/BAT*/charge_control_end_threshold /sys/class/leds/asus::kbd_backlight/brightness /sys/class/leds/asus::kbd_backlight/kbd_rgb_mode /sys/class/leds/asus::kbd_backlight/kbd_rgb_state 2>/dev/null || true\n\
-        chmod 664 /sys/firmware/acpi/platform_profile /sys/devices/system/cpu/cpufreq/boost /sys/class/firmware-attributes/asus-armoury/attributes/*/current_value /sys/class/power_supply/BAT*/charge_control_end_threshold /sys/class/leds/asus::kbd_backlight/brightness /sys/class/leds/asus::kbd_backlight/kbd_rgb_mode /sys/class/leds/asus::kbd_backlight/kbd_rgb_state 2>/dev/null || true\n",
-        escaped
-    );
+async fn cmd_install_udev_rules() -> Result<PermissionStatus, String> {
+    spawn_blocking(|| {
+        // Locate scripts/install-udev.sh relative to binary or project path
+        let script_candidates = [
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent()?.parent()?.parent()?.parent().map(|r| r.join("scripts/install-udev.sh"))),
+            Some(PathBuf::from("/home/hyenra/Projects/Vane/scripts/install-udev.sh")),
+        ];
 
-    let out = Command::new("pkexec")
-        .arg("sh")
-        .arg("-c")
-        .arg(&script)
-        .output()
-        .map_err(|e| format!("Failed to launch pkexec: {e}"))?;
+        let script_path = script_candidates
+            .into_iter()
+            .flatten()
+            .find(|p| p.exists())
+            .ok_or_else(|| "scripts/install-udev.sh not found".to_string())?;
 
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() {
-            "Failed to install udev rules".into()
-        } else {
-            err
-        });
-    }
+        let out = Command::new("pkexec")
+            .arg("bash")
+            .arg(&script_path)
+            .output()
+            .map_err(|e| format!("Failed to launch pkexec: {e}"))?;
 
-    Ok(check_permissions())
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if err.is_empty() {
+                "Failed to install udev rules".into()
+            } else {
+                err
+            });
+        }
+
+        Ok(check_permissions())
+    })
+    .await
+    .map_err(|e| format!("udev install task failed: {e}"))?
 }
 
 fn toggle_main_window(app: &AppHandle) {
@@ -418,7 +601,7 @@ fn spawn_ac_watcher(app: AppHandle) {
                     let _ = set_brightness(target_kbd);
                 }
                 if cfg.gpu_optimized {
-                    let _ = set_gpu_mode("optimized");
+                    let _ = set_gpu_mode("optimized", true);
                 }
                 let _ = app.emit("ac-state-changed", now_ac);
             }
@@ -446,16 +629,19 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id.as_ref() {
             "tray_toggle" => toggle_main_window(app),
             "tray_quiet" | "tray_balanced" | "tray_performance" => {
-                let target = event.id.as_ref().trim_start_matches("tray_");
-                if let Ok(applied) = set_active_profile(target) {
-                    if let Some(st) = app.try_state::<AppState>() {
-                        let mut cfg = st.config.lock().unwrap();
-                        cfg.manual_mode = false;
-                        let _ = save_config(&cfg);
-                        apply_saved_curve_for_profile(&cfg, &applied);
+                let target = event.id.as_ref().trim_start_matches("tray_").to_string();
+                let app_h = app.clone();
+                std::thread::spawn(move || {
+                    if let Ok(applied) = set_active_profile(&target) {
+                        if let Some(st) = app_h.try_state::<AppState>() {
+                            let mut cfg = st.config.lock().unwrap();
+                            cfg.manual_mode = false;
+                            let _ = save_config(&cfg);
+                            apply_saved_curve_for_profile(&cfg, &applied);
+                        }
+                        let _ = app_h.emit("profile-changed", &applied);
                     }
-                    let _ = app.emit("profile-changed", &applied);
-                }
+                });
             }
             "tray_quit" => app.exit(0),
             _ => {}
@@ -489,19 +675,24 @@ pub fn run() {
     }
 
     let initial_config = load_config();
+    let hotkey_status = Arc::new(Mutex::new(probe_hotkey_status()));
+    let hotkey_status_for_thread = Arc::clone(&hotkey_status);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             if argv.iter().any(|a| a == "--cycle-profile") {
-                if let Ok(next) = cycle_profile() {
-                    if let Some(st) = app.try_state::<AppState>() {
-                        let mut cfg = st.config.lock().unwrap();
-                        cfg.manual_mode = false;
-                        let _ = save_config(&cfg);
-                        apply_saved_curve_for_profile(&cfg, &next);
+                let app_h = app.clone();
+                std::thread::spawn(move || {
+                    if let Ok(next) = cycle_profile() {
+                        if let Some(st) = app_h.try_state::<AppState>() {
+                            let mut cfg = st.config.lock().unwrap();
+                            cfg.manual_mode = false;
+                            let _ = save_config(&cfg);
+                            apply_saved_curve_for_profile(&cfg, &next);
+                        }
+                        let _ = app_h.emit("profile-changed", &next);
                     }
-                    let _ = app.emit("profile-changed", &next);
-                }
+                });
                 return;
             }
             if argv.iter().any(|a| a == "--toggle") {
@@ -516,12 +707,24 @@ pub fn run() {
         }))
         .manage(AppState {
             config: Mutex::new(initial_config),
+            hotkey_status,
         })
-        .setup(|app| {
+        .setup(move |app| {
+            if std::env::args().any(|a| a == "--minimized" || a == "--tray") {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.hide();
+                }
+            }
             if let Err(err) = setup_tray(app.handle()) {
                 eprintln!("Tray icon setup warning: {err}");
             }
             spawn_ac_watcher(app.handle().clone());
+            spawn_hotkey_listener(
+                app.handle().clone(),
+                hotkey_status_for_thread,
+                apply_saved_curve_for_profile,
+                toggle_main_window,
+            );
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -547,6 +750,8 @@ pub fn run() {
             cmd_set_keyboard_rgb,
             cmd_set_keyboard_state,
             cmd_set_gpu_mode,
+            cmd_cancel_pending_gpu,
+            cmd_reboot_system,
             cmd_set_panel_overdrive,
             cmd_apply_power_limits,
             cmd_reset_power_limits,
@@ -555,6 +760,7 @@ pub fn run() {
             cmd_apply_fan_curves,
             cmd_reset_fan_curves,
             cmd_update_config,
+            cmd_set_autostart,
             cmd_install_udev_rules,
         ])
         .run(tauri::generate_context!())

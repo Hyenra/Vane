@@ -53,7 +53,7 @@ pub fn set_active_profile(profile: &str) -> Result<String, String> {
 
     if let Some(path) = find_profile_path() {
         write_sysfs(&path, normalized)?;
-        return Ok(normalized.to_string());
+        return Ok(get_active_profile());
     }
 
     let ttp = Path::new("/sys/devices/platform/asus-nb-wmi/throttle_thermal_policy");
@@ -64,7 +64,7 @@ pub fn set_active_profile(profile: &str) -> Result<String, String> {
             _ => "0",
         };
         write_sysfs(ttp, code)?;
-        return Ok(normalized.to_string());
+        return Ok(get_active_profile());
     }
 
     Err("No supported ASUS performance profile interface found".into())

@@ -10,6 +10,7 @@ import {
   Keyboard,
   Leaf,
   Monitor,
+  RotateCw,
   Sliders,
   Volume2,
   Zap,
@@ -31,6 +32,8 @@ interface DashboardTabProps {
   onSetKbdRgb: (mode: number, r: number, g: number, b: number, speed: number) => void;
   onOpenManual: (focus?: "cpu" | "gpu") => void;
   onOpenAura: () => void;
+  onRebootSystem: () => void;
+  onCancelPendingGpu: () => void;
 }
 
 const QUICK_SWATCHES: [number, number, number][] = [
@@ -84,14 +87,25 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   onSetKbdRgb,
   onOpenManual,
   onOpenAura,
+  onRebootSystem,
+  onCancelPendingGpu,
 }) => {
   const { telemetry, capabilities, profile, gpu, batteryLimit, keyboard, powerLimits, config } =
     data;
   const [sliderBat, setSliderBat] = useState<number>(batteryLimit ?? 80);
+  const [rebootMinimized, setRebootMinimized] = useState(false);
+  const [confirmReboot, setConfirmReboot] = useState(false);
 
   useEffect(() => {
     if (batteryLimit !== null) setSliderBat(batteryLimit);
   }, [batteryLimit]);
+
+  useEffect(() => {
+    if (gpu.pendingReboot) {
+      setRebootMinimized(false);
+      setConfirmReboot(false);
+    }
+  }, [gpu.pendingReboot, gpu.pendingMode]);
 
   const cpuPct = telemetry.cpuTemp !== null ? telemetry.cpuTemp : 0;
   const gpuPct = telemetry.gpuTemp !== null ? telemetry.gpuTemp : 0;
@@ -128,7 +142,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
     ];
 
   return (
-    <div className="grid h-full min-h-0 grid-rows-[auto_auto_1fr] gap-4">
+    <div className="flex flex-1 min-h-full flex-col gap-4">
       {/* 1. Top Row: 4 Clickable SVG Circular Gauges */}
       <div className="grid grid-cols-4 gap-3.5">
         <CircularGauge
@@ -227,49 +241,182 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         </div>
       )}
 
-      {/* 3. Bottom Row: Balanced 2x2 Grid that fills vertical space cleanly when maximized */}
-      <div className="grid min-h-0 grid-cols-2 grid-rows-2 gap-3.5">
+      {/* 3. Bottom Row: Balanced 2x2 Grid (natural height on small windows, stretches cleanly on full-screen) */}
+      <div className="grid flex-1 grid-cols-2 gap-3.5 auto-rows-fr">
         {/* GPU Mode Card */}
         {gpu.supported && (
           <div className="surface-card flex flex-col justify-between gap-3 p-4">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-[13px] font-semibold">
                 <Gpu size={15} strokeWidth={1.75} style={{ color: "var(--accent)" }} />
                 <span>{t("gpu.title")}</span>
               </div>
               <span className="font-mono-num text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                {t(`gpu.${gpu.mode}`)}
+                {t(`gpu.${gpu.currentMode}`)}
               </span>
             </div>
 
             <div
-              className="seg-well grid gap-1"
+              className="grid gap-1.5"
               style={{ gridTemplateColumns: `repeat(${gpuModes.length}, minmax(0, 1fr))` }}
             >
-              {gpuModes.map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  data-active={gpu.mode === m}
-                  onClick={() => onSelectGpuMode(m)}
-                  className="seg-btn cursor-pointer py-1.5 text-[12px]"
-                >
-                  {t(`gpu.${m}`)}
-                </button>
-              ))}
+              {gpuModes.map((m) => {
+                const isCurrent = gpu.currentMode === m;
+                const isPending = gpu.pendingReboot && gpu.pendingMode === m;
+                const isLockedByPendingMux =
+                  gpu.pendingReboot && !isCurrent && !isPending && (m === "eco" || m === "optimized");
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    disabled={isLockedByPendingMux}
+                    title={isLockedByPendingMux ? t("gpu.errPendingMux") : undefined}
+                    onClick={() => onSelectGpuMode(m)}
+                    className={`flex flex-col items-center justify-center gap-1 rounded-xl px-2 py-2.5 text-[12px] font-medium transition-colors ${
+                      isLockedByPendingMux ? "cursor-not-allowed opacity-45" : "cursor-pointer"
+                    }`}
+                    style={{
+                      backgroundColor: isCurrent
+                        ? "var(--accent)"
+                        : isPending
+                          ? "var(--accent-soft)"
+                          : "var(--bg-well)",
+                      color: isCurrent
+                        ? "var(--accent-fg)"
+                        : isPending
+                          ? "var(--accent)"
+                          : "var(--text-secondary)",
+                      border: isPending
+                        ? "1.5px dashed var(--accent)"
+                        : isCurrent
+                          ? "1px solid var(--accent)"
+                          : "1px solid var(--border-subtle)",
+                    }}
+                  >
+                    <span className="font-semibold">{t(`gpu.${m}`)}</span>
+                    {isCurrent && (
+                      <span className="text-[9.5px] font-medium opacity-85">
+                        {t("gpu.badgeActive")}
+                      </span>
+                    )}
+                    {isPending && !isCurrent && (
+                      <span className="text-[9.5px] font-semibold">
+                        {t("gpu.badgePending")}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
 
-            <div className="flex flex-col gap-1.5">
+            <div className="flex flex-col gap-2">
               <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                {t(`gpu.${gpu.mode}Desc`)}
+                {t(`gpu.${gpu.pendingMode ?? gpu.currentMode}Desc`)}
               </div>
-              {gpu.pendingReboot && (
-                <div
-                  className="rounded-lg px-2.5 py-1.5 text-[11px] font-medium"
-                  style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
-                >
-                  {t("gpu.rebootNotice")}
-                </div>
+
+              {gpu.pendingReboot && gpu.pendingMode && (
+                rebootMinimized ? (
+                  <button
+                    type="button"
+                    onClick={() => setRebootMinimized(false)}
+                    className="flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-[11px] font-medium"
+                    style={{
+                      backgroundColor: "var(--accent-soft)",
+                      color: "var(--accent)",
+                      border: "1px dashed var(--accent)",
+                    }}
+                  >
+                    <span className="truncate">
+                      {t("gpu.rebootSummary", {
+                        current: t(`gpu.${gpu.currentMode}`),
+                        pending: t(`gpu.${gpu.pendingMode}`),
+                      })}
+                    </span>
+                    <RotateCw size={12} className="shrink-0" />
+                  </button>
+                ) : (
+                  <div
+                    className="flex flex-col gap-2 rounded-xl p-2.5 text-[11.5px]"
+                    style={{
+                      backgroundColor: "var(--accent-soft)",
+                      border: "1px solid var(--accent)",
+                    }}
+                  >
+                    <div className="font-medium" style={{ color: "var(--text-primary)" }}>
+                      {confirmReboot
+                        ? t("gpu.rebootConfirm")
+                        : t("gpu.rebootSummary", {
+                            current: t(`gpu.${gpu.currentMode}`),
+                            pending: t(`gpu.${gpu.pendingMode}`),
+                          })}
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2">
+                      {confirmReboot ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmReboot(false)}
+                            className="cursor-pointer rounded-lg px-2.5 py-1 text-[11px] font-medium"
+                            style={{
+                              backgroundColor: "var(--bg-surface)",
+                              color: "var(--text-secondary)",
+                            }}
+                          >
+                            {t("gpu.rebootCancel")}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={onRebootSystem}
+                            className="flex cursor-pointer items-center gap-1 rounded-lg px-3 py-1 text-[11px] font-semibold"
+                            style={{ backgroundColor: "var(--danger)", color: "#ffffff" }}
+                          >
+                            <RotateCw size={12} />
+                            <span>{t("gpu.rebootConfirmYes")}</span>
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={onCancelPendingGpu}
+                            className="cursor-pointer rounded-lg px-2.5 py-1 text-[11px] font-medium"
+                            style={{
+                              backgroundColor: "var(--bg-surface)",
+                              color: "var(--text-primary)",
+                              border: "1px solid var(--border-subtle)",
+                            }}
+                          >
+                            {t("gpu.cancelPending")}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRebootMinimized(true)}
+                            className="cursor-pointer rounded-lg px-2 py-1 text-[11px] font-medium"
+                            style={{
+                              backgroundColor: "transparent",
+                              color: "var(--text-secondary)",
+                            }}
+                          >
+                            {t("gpu.rebootLater")}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmReboot(true)}
+                            className="flex cursor-pointer items-center gap-1 rounded-lg px-3 py-1 text-[11px] font-semibold"
+                            style={{
+                              backgroundColor: "var(--accent)",
+                              color: "var(--accent-fg)",
+                            }}
+                          >
+                            <RotateCw size={12} />
+                            <span>{t("gpu.rebootNow")}</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )
               )}
             </div>
           </div>

@@ -32,6 +32,25 @@ export interface PermissionStatus {
   missingPaths: string[];
 }
 
+export interface HotkeyDeviceInfo {
+  name: string;
+  path: string;
+  active: boolean;
+  permissionNeeded: boolean;
+}
+
+export interface HotkeyListenerStatus {
+  active: boolean;
+  permissionNeeded: boolean;
+  devices: HotkeyDeviceInfo[];
+}
+
+export interface HotkeyEventPayload {
+  deviceName: string;
+  keyName: string;
+  keyCode: number;
+}
+
 export interface ShortcutEntry {
   actionKey: string;
   keys: string;
@@ -104,8 +123,8 @@ export interface GpuState {
   supported: boolean;
   muxSupported: boolean;
   dgpuDisableSupported: boolean;
-  mode: GpuModeId;
-  hardwareMode: string;
+  currentMode: GpuModeId;
+  pendingMode: GpuModeId | null;
   pendingReboot: boolean;
   panelOverdriveSupported: boolean;
   panelOverdrive: boolean;
@@ -157,8 +176,10 @@ export interface SystemBootstrap {
   device: DeviceInfo;
   capabilities: HardwareCapabilities;
   permissions: PermissionStatus;
+  hotkeyListener: HotkeyListenerStatus;
   shortcuts: ShortcutProfile;
   config: AppConfig;
+  autostartEnabled: boolean;
   systemLocale: "tr" | "en";
   profile: ProfileId;
   batteryLimit: number | null;

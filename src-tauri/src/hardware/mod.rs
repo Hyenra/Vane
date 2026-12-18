@@ -2,6 +2,7 @@ pub mod battery;
 pub mod dmi;
 pub mod fan_curve;
 pub mod gpu;
+pub mod hotkeys;
 pub mod keyboard;
 pub mod power_limits;
 pub mod profiles;

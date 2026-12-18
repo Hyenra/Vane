@@ -167,7 +167,7 @@ export const FanCurvesTab: React.FC<FanCurvesTabProps> = ({
       : t("fans.statusAuto");
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-4">
+    <div className="flex min-h-full flex-col gap-4">
       {/* Top Toolbar: Profile Selector, Presets, Status Badge, Reset & Apply */}
       <div className="surface-card flex flex-wrap items-center justify-between gap-3 p-3.5">
         <div className="flex items-center gap-2.5">

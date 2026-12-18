@@ -130,7 +130,7 @@ pub fn set_cpu_boost(enabled: bool) -> Result<bool, String> {
         return Err("CPU Turbo Boost sysfs control not available on this kernel".into());
     }
     write_sysfs(p, if enabled { "1" } else { "0" })?;
-    Ok(enabled)
+    Ok(read_trimmed(p).as_deref() == Some("1"))
 }
 
 pub fn set_boot_sound(enabled: bool) -> Result<bool, String> {
@@ -139,5 +139,5 @@ pub fn set_boot_sound(enabled: bool) -> Result<bool, String> {
         return Err("Boot Sound is not supported on this laptop".into());
     }
     write_sysfs(&p, if enabled { "1" } else { "0" })?;
-    Ok(enabled)
+    Ok(read_trimmed(&p).as_deref() == Some("1"))
 }
