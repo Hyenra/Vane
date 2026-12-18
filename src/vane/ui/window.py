@@ -1,8 +1,9 @@
-"""Main GTK4 / Libadwaita window for Vane — clean, restrained, themeable desktop UI."""
+"""Main GTK4 / Libadwaita window for Vane — Apple StandBy & Control Center inspired UI."""
 
 from __future__ import annotations
 
 import logging
+import math
 import re
 import threading
 from typing import Any, Callable
@@ -32,9 +33,9 @@ from ..osd_bridge import OsdBridge
 from ..protocol import DaemonClient
 from .theme import THEME_SPECS, apply_app_theme, get_active_theme
 from .widgets.fan_curve import FanCurveEditor
-from .widgets.gauges import TelemetryArcCard
 from .widgets.icons import VectorIcon
 from .widgets.keyboard_preview import KeyboardAuraPreview
+from .widgets.standby_hero import StandByHeroWidget
 
 log = logging.getLogger("vane.ui")
 
@@ -49,7 +50,7 @@ HEX_COLOR_RE = re.compile(r"^#?([0-9a-fA-F]{6})$")
 
 
 class AsusControlWindow(Adw.ApplicationWindow):
-    """Clean, collapsible-sidebar desktop control window with live themes & model hotkeys."""
+    """Apple StandBy & Control Center inspired hardware control window."""
 
     def __init__(
         self,
@@ -61,7 +62,7 @@ class AsusControlWindow(Adw.ApplicationWindow):
         super().__init__(application=application)
         self.add_css_class("asus-main-window")
         self.set_title("Vane")
-        self.set_default_size(1120, 740)
+        self.set_default_size(1140, 720)
         self.set_size_request(860, 600)
         self.set_hide_on_close(hide_on_close)
 
@@ -79,6 +80,7 @@ class AsusControlWindow(Adw.ApplicationWindow):
         self.editing_fan_profile: str = "balanced"
         self._active_tab_id: str = "overview"
         self._updating_ui = False
+        self._last_telemetry: dict[str, Any] = {}
         self._rgb_slider_debounce_id: int | None = None
         self._swatch_css_provider = Gtk.CssProvider()
 
@@ -93,9 +95,9 @@ class AsusControlWindow(Adw.ApplicationWindow):
         self._i18n_bindings: list[tuple[Any, str, str]] = []
         self._nav_buttons: dict[str, tuple[Gtk.Button, Gtk.Box, VectorIcon, Gtk.Label, str]] = {}
         self._all_mono_icons: list[VectorIcon] = []
-        self._profile_cards: dict[str, tuple[Gtk.Button, Gtk.Label]] = {}
-        self._gpu_cards_ov: dict[str, Gtk.Button] = {}
-        self._gpu_cards_sys: dict[str, Gtk.Button] = {}
+        self._profile_btns: dict[str, Gtk.Button] = {}
+        self._gpu_btns_ov: dict[str, Gtk.Button] = {}
+        self._gpu_btns_sys: dict[str, Gtk.Button] = {}
         self._bright_btns_ov: dict[int, Gtk.Button] = {}
         self._bright_btns_aura: dict[int, Gtk.Button] = {}
         self._aura_btns_ov: dict[int, Gtk.Button] = {}
@@ -143,9 +145,11 @@ class AsusControlWindow(Adw.ApplicationWindow):
         self.btn_remove_swatch.set_tooltip_text(i18n.t("aura_remove_color_tip"))
         self._update_page_header_title()
         self._sync_ui_from_state()
+        if self._last_telemetry:
+            self._apply_telemetry_to_ui(self._last_telemetry)
 
     # ------------------------------------------------------------------
-    # Shell Construction: Collapsible Left Rail + Right Content Pane
+    # Shell Construction: True Collapsible Left Rail + Right Content Pane
     # ------------------------------------------------------------------
     def _build_layout(self) -> None:
         shell = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
@@ -153,14 +157,17 @@ class AsusControlWindow(Adw.ApplicationWindow):
         shell.set_vexpand(True)
         self.set_content(shell)
 
-        # 1. Collapsible Left Sidebar
+        # 1. Collapsible Left Sidebar (strictly hexpand=False so it truly shrinks to 56px)
         self.sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.sidebar.add_css_class("vane-sidebar")
-        self.sidebar.set_size_request(204, -1)
+        self.sidebar.set_hexpand(False)
+        self.sidebar.set_halign(Gtk.Align.START)
+        self.sidebar.set_size_request(196, -1)
         self.sidebar.set_vexpand(True)
 
         # Sidebar Top: Brand + Collapse/Expand Toggle
         self.sidebar_top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.sidebar_top_row.set_hexpand(False)
         self.sidebar_top_row.set_margin_bottom(4)
 
         self.brand_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -175,6 +182,7 @@ class AsusControlWindow(Adw.ApplicationWindow):
 
         self.btn_sidebar_toggle = Gtk.Button()
         self.btn_sidebar_toggle.add_css_class("sidebar-toggle-btn")
+        self.btn_sidebar_toggle.set_hexpand(False)
         self.btn_sidebar_toggle.set_tooltip_text(i18n.t("sidebar_collapse_tip"))
         self.btn_sidebar_toggle.set_child(self._mono_icon("sidebar_toggle", size=18))
         self.btn_sidebar_toggle.connect("clicked", self._on_toggle_sidebar)
@@ -182,8 +190,9 @@ class AsusControlWindow(Adw.ApplicationWindow):
         self.sidebar.append(self.sidebar_top_row)
 
         # Primary Navigation List
-        nav_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        nav_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         nav_list.set_vexpand(True)
+        nav_list.set_hexpand(False)
         for tab_id, icon_name, label_key in NAV_PRIMARY:
             nav_list.append(self._make_nav_button(tab_id, icon_name, label_key))
         self.sidebar.append(nav_list)
@@ -191,8 +200,8 @@ class AsusControlWindow(Adw.ApplicationWindow):
         # Bottom Utility Navigation: Settings tab
         self.sidebar.append(self._make_nav_button("settings", "nav_settings", "nav_settings"))
 
-        # Compact Device Identity Footer (auto-hides when sidebar is icon-only)
-        self.dev_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        # Compact Device Identity Footer (hidden when collapsed)
+        self.dev_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self.dev_card.add_css_class("sidebar-device-card")
 
         prod_raw = self.device_info.get("product_name", "Laptop").replace("ASUS ", "")
@@ -234,7 +243,7 @@ class AsusControlWindow(Adw.ApplicationWindow):
         cpu_short = self.device_info.get("cpu_model", "").replace("with Radeon Graphics", "").strip()
         if cpu_short:
             cpu_lbl = Gtk.Label(label=cpu_short)
-            cpu_lbl.add_css_class("model-badge")
+            cpu_lbl.add_css_class("telem-chip")
             header.pack_end(cpu_lbl)
 
         right_pane.append(header)
@@ -258,6 +267,7 @@ class AsusControlWindow(Adw.ApplicationWindow):
     def _make_nav_button(self, tab_id: str, icon_name: str, label_key: str) -> Gtk.Button:
         btn = Gtk.Button()
         btn.add_css_class("sidebar-nav-btn")
+        btn.set_hexpand(False)
         btn.set_tooltip_text(i18n.t(label_key))
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         ic = VectorIcon(icon_name, size=18)
@@ -271,15 +281,18 @@ class AsusControlWindow(Adw.ApplicationWindow):
         return btn
 
     def _apply_sidebar_collapsed(self, collapsed: bool) -> None:
-        self.sidebar.set_size_request(56 if collapsed else 204, -1)
+        self.sidebar.set_hexpand(False)
+        self.sidebar.set_size_request(56 if collapsed else 196, -1)
         self.brand_box.set_visible(not collapsed)
         self.dev_card.set_visible(not collapsed)
+        self.sidebar_top_row.set_halign(Gtk.Align.CENTER if collapsed else Gtk.Align.FILL)
+        self.btn_sidebar_toggle.set_hexpand(False)
         self.btn_sidebar_toggle.set_halign(Gtk.Align.CENTER if collapsed else Gtk.Align.END)
-        self.btn_sidebar_toggle.set_hexpand(collapsed)
 
-        for _tid, (_btn, row, _ic, lbl, _key) in self._nav_buttons.items():
+        for _tid, (btn, row, _ic, lbl, _key) in self._nav_buttons.items():
             lbl.set_visible(not collapsed)
             row.set_halign(Gtk.Align.CENTER if collapsed else Gtk.Align.FILL)
+            btn.set_halign(Gtk.Align.CENTER if collapsed else Gtk.Align.FILL)
 
     @staticmethod
     def _wrap_scroll(child: Gtk.Widget) -> Gtk.ScrolledWindow:
@@ -292,24 +305,28 @@ class AsusControlWindow(Adw.ApplicationWindow):
         sc.set_child(child)
         return sc
 
+    @staticmethod
+    def _clamp_page(child: Gtk.Widget, max_width: int = 1220, tight: int = 900) -> Adw.Clamp:
+        clamp = Adw.Clamp()
+        clamp.set_maximum_size(max_width)
+        clamp.set_tightening_threshold(tight)
+        clamp.set_hexpand(True)
+        clamp.set_vexpand(True)
+        clamp.set_child(child)
+        return clamp
+
     def _update_page_header_title(self) -> None:
         _btn, _row, _ic, _lbl, key = self._nav_buttons[self._active_tab_id]
         self.page_title_lbl.set_text(i18n.t(key))
 
     def _refresh_all_icon_colors(self) -> None:
         t = get_active_theme()
-        muted = (0.36, 0.39, 0.46) if t.is_light else (0.56, 0.60, 0.68)
+        muted = (0.43, 0.43, 0.45) if t.is_light else (0.56, 0.56, 0.58)
         for ic in self._all_mono_icons:
             ic.set_color(muted)
         for tid, (_btn, _row, ic, _lbl, _key) in self._nav_buttons.items():
             ic.set_color(t.accent_rgb if tid == self._active_tab_id else muted)
-        for g in (
-            self.gauge_cpu_temp,
-            self.gauge_gpu_temp,
-            self.gauge_cpu_fan,
-            self.gauge_gpu_fan,
-        ):
-            g.refresh_theme()
+        self.standby_hero.queue_draw()
         self.cpu_curve_editor.refresh_theme()
         self.gpu_curve_editor.refresh_theme()
 
@@ -325,65 +342,47 @@ class AsusControlWindow(Adw.ApplicationWindow):
         self._refresh_all_icon_colors()
 
     # ------------------------------------------------------------------
-    # Page 1: Overview (Clean, Restrained Dashboard)
+    # Page 1: Apple StandBy 2-Column Stage (Zero AI Slop, Zero Stretching)
     # ------------------------------------------------------------------
     def _build_overview_page(self) -> Gtk.Widget:
-        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        page.set_margin_top(16)
-        page.set_margin_bottom(18)
-        page.set_margin_start(18)
-        page.set_margin_end(18)
-        page.set_hexpand(True)
-        page.set_vexpand(True)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        outer.set_margin_top(16)
+        outer.set_margin_bottom(22)
+        outer.set_margin_start(22)
+        outer.set_margin_end(22)
+        outer.set_valign(Gtk.Align.CENTER)
+        outer.set_vexpand(True)
 
         self.offline_banner = Gtk.Label(xalign=0.0)
         self.offline_banner.add_css_class("info-banner")
         self.offline_banner.set_wrap(True)
         self.offline_banner.set_visible(False)
-        page.append(self.offline_banner)
+        outer.append(self.offline_banner)
 
-        # 1. Clean Telemetry Strip
-        telem_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        telem_row.set_homogeneous(True)
-        telem_row.set_hexpand(True)
+        stage = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
+        stage.set_homogeneous(True)
+        stage.set_hexpand(True)
+        stage.set_vexpand(False)
 
-        self.gauge_cpu_temp = TelemetryArcCard(i18n.t("cpu_temp"), 100.0, "cpu_chip")
-        self._bind_text(self.gauge_cpu_temp, "cpu_temp", "set_title")
+        # LEFT STAGE: Giant Apple StandBy Clock + Paired Circular CPU/GPU Dials + RPM/Bat Strip
+        self.standby_hero = StandByHeroWidget()
+        self.standby_hero.set_content_height(520)
+        stage.append(self.standby_hero)
 
-        self.gauge_gpu_temp = TelemetryArcCard(i18n.t("gpu_temp"), 100.0, "gpu_card")
-        self._bind_text(self.gauge_gpu_temp, "gpu_temp", "set_title")
+        # RIGHT STAGE: Clean Stack of Borderless Control Center Squircles
+        right_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        right_col.set_hexpand(True)
+        right_col.set_valign(Gtk.Align.FILL)
 
-        self.gauge_cpu_fan = TelemetryArcCard(i18n.t("cpu_fan"), 6200.0, "fan_turbine")
-        self._bind_text(self.gauge_cpu_fan, "cpu_fan", "set_title")
-
-        self.gauge_gpu_fan = TelemetryArcCard(i18n.t("gpu_fan"), 6400.0, "fan_turbine")
-        self._bind_text(self.gauge_gpu_fan, "gpu_fan", "set_title")
-
-        for g in (
-            self.gauge_cpu_temp,
-            self.gauge_gpu_temp,
-            self.gauge_cpu_fan,
-            self.gauge_gpu_fan,
-        ):
-            telem_row.append(g)
-        page.append(telem_row)
-
-        # 2. Performance & Cooling Profile Section
-        prof_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=11)
-        prof_card.add_css_class("surface-card")
-        prof_card.set_hexpand(True)
-        prof_card.set_vexpand(True)
+        # Tile 1: Performance & Cooling Mode
+        prof_tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        prof_tile.add_css_class("standby-tile")
 
         prof_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        prof_titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
-        prof_titles.set_hexpand(True)
-        lbl_p_eye = self._bind_text(Gtk.Label(xalign=0.0), "sec_power_profile")
-        lbl_p_eye.add_css_class("section-eyebrow")
-        lbl_p_sub = self._bind_text(Gtk.Label(xalign=0.0), "sec_power_sub")
-        lbl_p_sub.add_css_class("section-sub")
-        prof_titles.append(lbl_p_eye)
-        prof_titles.append(lbl_p_sub)
-        prof_hdr.append(prof_titles)
+        lbl_prof = self._bind_text(Gtk.Label(xalign=0.0), "sec_power_profile")
+        lbl_prof.add_css_class("tile-heading")
+        lbl_prof.set_hexpand(True)
+        prof_hdr.append(lbl_prof)
 
         self.btn_full_fan = Gtk.Button(label=i18n.t("full_fan_btn"))
         self.btn_full_fan.add_css_class("full-fan-btn")
@@ -395,121 +394,93 @@ class AsusControlWindow(Adw.ApplicationWindow):
         self.chip_fan_ov.add_css_class("hotkey-chip")
         self.chip_fan_ov.set_valign(Gtk.Align.CENTER)
         prof_hdr.append(self.chip_fan_ov)
-        prof_card.append(prof_hdr)
+        prof_tile.append(prof_hdr)
 
-        prof_grid = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        prof_grid.set_homogeneous(True)
-        prof_grid.set_hexpand(True)
-        prof_grid.set_vexpand(True)
-
-        for prof_id, icon_n, title_k, desc_k in (
-            ("quiet", "mode_silent", "profile_quiet", "profile_quiet_desc"),
-            ("balanced", "mode_balanced", "profile_balanced", "profile_balanced_desc"),
-            ("performance", "mode_turbo", "profile_performance", "profile_performance_desc"),
+        prof_well = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        prof_well.add_css_class("seg-well")
+        prof_well.set_homogeneous(True)
+        for prof_id, title_k in (
+            ("quiet", "profile_quiet"),
+            ("balanced", "profile_balanced"),
+            ("performance", "profile_performance"),
         ):
-            btn = Gtk.Button()
-            btn.add_css_class("mode-card")
-            btn.set_vexpand(True)
-
-            inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-            inner.set_valign(Gtk.Align.CENTER)
-
-            top_r = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            top_r.append(self._mono_icon(icon_n, size=18))
-
-            t_lbl = self._bind_text(Gtk.Label(xalign=0.0), title_k)
-            t_lbl.add_css_class("card-title")
-            t_lbl.set_hexpand(True)
-            top_r.append(t_lbl)
-
-            c_badge = self._bind_text(Gtk.Label(), "fan_custom_active")
-            c_badge.add_css_class("curve-badge")
-            c_badge.set_visible(False)
-            top_r.append(c_badge)
-
-            d_lbl = self._bind_text(Gtk.Label(xalign=0.0), desc_k)
-            d_lbl.add_css_class("card-desc")
-            d_lbl.set_wrap(True)
-
-            inner.append(top_r)
-            inner.append(d_lbl)
-            btn.set_child(inner)
+            btn = self._bind_text(Gtk.Button(), title_k, "set_label")
+            btn.add_css_class("seg-item")
             btn.connect("clicked", lambda _b, p=prof_id: self._on_select_profile(p))
-            prof_grid.append(btn)
-            self._profile_cards[prof_id] = (btn, c_badge)
+            prof_well.append(btn)
+            self._profile_btns[prof_id] = btn
+        prof_tile.append(prof_well)
 
-        prof_card.append(prof_grid)
-        page.append(prof_card)
+        self.prof_active_desc = Gtk.Label(xalign=0.0)
+        self.prof_active_desc.add_css_class("tile-sub")
+        self.prof_active_desc.set_wrap(True)
+        prof_tile.append(self.prof_active_desc)
+        right_col.append(prof_tile)
 
-        # 3. GPU Routing Section (auto-hidden on iGPU-only ultrabooks)
+        # Tile 2: GPU Routing (auto-hidden on iGPU-only ultrabooks)
         caps = self.device_info.get("capabilities") or {}
         has_dgpu_ctrl = bool(caps.get("gpu_mux") or caps.get("dgpu_eco"))
 
-        gpu_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=11)
-        gpu_card.add_css_class("surface-card")
-        gpu_card.set_hexpand(True)
-        gpu_card.set_vexpand(True)
-        gpu_card.set_visible(has_dgpu_ctrl)
+        gpu_tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        gpu_tile.add_css_class("standby-tile")
+        gpu_tile.set_visible(has_dgpu_ctrl)
 
-        gpu_titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
-        g_eye = self._bind_text(Gtk.Label(xalign=0.0), "sec_gpu_mode")
-        g_eye.add_css_class("section-eyebrow")
-        g_sub = self._bind_text(Gtk.Label(xalign=0.0), "sec_gpu_sub")
-        g_sub.add_css_class("section-sub")
-        gpu_titles.append(g_eye)
-        gpu_titles.append(g_sub)
-        gpu_card.append(gpu_titles)
+        gpu_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        lbl_gpu = self._bind_text(Gtk.Label(xalign=0.0), "sec_gpu_mode")
+        lbl_gpu.add_css_class("tile-heading")
+        lbl_gpu.set_hexpand(True)
+        gpu_hdr.append(lbl_gpu)
+        gpu_tile.append(gpu_hdr)
 
-        gpu_grid = self._create_gpu_mode_row(self._gpu_cards_ov)
-        gpu_grid.set_vexpand(True)
-        gpu_card.append(gpu_grid)
+        gpu_tile.append(self._create_gpu_seg_well(self._gpu_btns_ov))
+
+        self.gpu_active_desc_ov = Gtk.Label(xalign=0.0)
+        self.gpu_active_desc_ov.add_css_class("tile-sub")
+        self.gpu_active_desc_ov.set_wrap(True)
+        gpu_tile.append(self.gpu_active_desc_ov)
 
         self.gpu_banner_ov = Gtk.Label(xalign=0.0)
         self.gpu_banner_ov.add_css_class("info-banner")
         self.gpu_banner_ov.set_wrap(True)
         self.gpu_banner_ov.set_visible(False)
-        gpu_card.append(self.gpu_banner_ov)
-        page.append(gpu_card)
+        gpu_tile.append(self.gpu_banner_ov)
+        right_col.append(gpu_tile)
 
-        # 4. Bottom 2-Column Row: Quick Aura + Battery/Display
-        bottom_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
-        bottom_row.set_homogeneous(True)
-        bottom_row.set_hexpand(True)
-        bottom_row.set_vexpand(True)
+        # Tile 3: Quick Keyboard Lighting
+        aura_tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        aura_tile.add_css_class("standby-tile")
 
-        qa_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        qa_card.add_css_class("surface-card")
-        qa_card.set_vexpand(True)
-
-        qa_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        qa_eye = self._bind_text(Gtk.Label(xalign=0.0), "sec_aura")
-        qa_eye.add_css_class("section-eyebrow")
-        qa_eye.set_hexpand(True)
+        qa_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        lbl_qa = self._bind_text(Gtk.Label(xalign=0.0), "sec_aura")
+        lbl_qa.add_css_class("tile-heading")
+        lbl_qa.set_hexpand(True)
         self.chip_aura_ov = Gtk.Label(label="Fn + F4")
         self.chip_aura_ov.add_css_class("hotkey-chip")
-        qa_hdr.append(qa_eye)
+        qa_hdr.append(lbl_qa)
         qa_hdr.append(self.chip_aura_ov)
-        qa_card.append(qa_hdr)
+        aura_tile.append(qa_hdr)
 
-        b_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        b_row.set_homogeneous(True)
+        b_well = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        b_well.add_css_class("seg-well")
+        b_well.set_homogeneous(True)
         for lvl in range(4):
             btn = self._bind_text(Gtk.Button(), f"bright_{lvl}", "set_label")
-            btn.add_css_class("seg-pill")
+            btn.add_css_class("seg-item")
             btn.connect("clicked", lambda _b, v=lvl: self._on_set_aura(brightness=v))
-            b_row.append(btn)
+            b_well.append(btn)
             self._bright_btns_ov[lvl] = btn
-        qa_card.append(b_row)
+        aura_tile.append(b_well)
 
-        m_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        m_row.set_homogeneous(True)
+        m_well = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        m_well.add_css_class("seg-well")
+        m_well.set_homogeneous(True)
         for m_idx, m_key in AURA_MODES:
             btn = self._bind_text(Gtk.Button(), m_key, "set_label")
-            btn.add_css_class("seg-pill")
+            btn.add_css_class("seg-item")
             btn.connect("clicked", lambda _b, v=m_idx: self._on_set_aura(mode=v))
-            m_row.append(btn)
+            m_well.append(btn)
             self._aura_btns_ov[m_idx] = btn
-        qa_card.append(m_row)
+        aura_tile.append(m_well)
 
         self.ov_palette_box = Gtk.FlowBox()
         self.ov_palette_box.set_selection_mode(Gtk.SelectionMode.NONE)
@@ -517,85 +488,69 @@ class AsusControlWindow(Adw.ApplicationWindow):
         self.ov_palette_box.set_column_spacing(8)
         self.ov_palette_box.set_row_spacing(8)
         self.ov_palette_box.set_halign(Gtk.Align.START)
-        qa_card.append(self.ov_palette_box)
-        bottom_row.append(qa_card)
+        aura_tile.append(self.ov_palette_box)
+        right_col.append(aura_tile)
 
-        bd_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        bd_card.add_css_class("surface-card")
-        bd_card.set_vexpand(True)
+        # Tile 4: Battery Care & Display Overdrive
+        bd_tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        bd_tile.add_css_class("standby-tile")
 
-        bd_eye = self._bind_text(Gtk.Label(xalign=0.0), "sec_battery")
-        bd_eye.add_css_class("section-eyebrow")
-        bd_card.append(bd_eye)
+        bat_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        lbl_bat = self._bind_text(Gtk.Label(xalign=0.0), "sec_battery")
+        lbl_bat.add_css_class("tile-heading")
+        lbl_bat.set_hexpand(True)
+        bat_row.append(lbl_bat)
 
-        bat_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        bat_row.set_homogeneous(True)
+        bat_well = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        bat_well.add_css_class("seg-well")
+        bat_well.set_homogeneous(True)
         for lim, l_key in ((60, "bat_60"), (80, "bat_80"), (100, "bat_100")):
             btn = self._bind_text(Gtk.Button(), l_key, "set_label")
-            btn.add_css_class("seg-pill")
+            btn.add_css_class("seg-item")
             btn.connect("clicked", lambda _b, v=lim: self._on_set_charge_limit(v))
-            bat_row.append(btn)
+            bat_well.append(btn)
             self._bat_btns_ov[lim] = btn
-        bd_card.append(bat_row)
+        bat_row.append(bat_well)
+        bd_tile.append(bat_row)
 
         od_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        od_row.set_vexpand(True)
-        od_row.set_valign(Gtk.Align.CENTER)
-        od_lbl_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
-        od_lbl_box.set_hexpand(True)
+        od_txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        od_txt.set_hexpand(True)
         od_t = self._bind_text(Gtk.Label(xalign=0.0), "panel_od")
         od_t.add_css_class("card-title")
         od_d = self._bind_text(Gtk.Label(xalign=0.0), "panel_od_desc")
-        od_d.add_css_class("card-desc")
-        od_lbl_box.append(od_t)
-        od_lbl_box.append(od_d)
+        od_d.add_css_class("tile-sub")
+        od_txt.append(od_t)
+        od_txt.append(od_d)
 
         self.sw_overdrive_ov = Gtk.Switch()
         self.sw_overdrive_ov.set_valign(Gtk.Align.CENTER)
         self.sw_overdrive_ov.connect("notify::active", self._on_overdrive_toggled)
 
-        od_row.append(od_lbl_box)
+        od_row.append(od_txt)
         od_row.append(self.sw_overdrive_ov)
-        bd_card.append(od_row)
+        bd_tile.append(od_row)
+        right_col.append(bd_tile)
 
-        bottom_row.append(bd_card)
-        page.append(bottom_row)
-        return page
+        stage.append(right_col)
+        outer.append(stage)
+        return self._clamp_page(outer, max_width=1220, tight=920)
 
-    def _create_gpu_mode_row(self, registry: dict[str, Gtk.Button]) -> Gtk.Box:
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        row.set_homogeneous(True)
-        row.set_hexpand(True)
-        for g_id, icon_n, t_key, d_key in (
-            ("eco", "gpu_eco", "gpu_eco", "gpu_eco_desc"),
-            ("hybrid", "gpu_hybrid", "gpu_hybrid", "gpu_hybrid_desc"),
-            ("ultimate", "gpu_ultimate", "gpu_ultimate", "gpu_ultimate_desc"),
+    def _create_gpu_seg_well(self, registry: dict[str, Gtk.Button]) -> Gtk.Box:
+        well = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        well.add_css_class("seg-well")
+        well.set_homogeneous(True)
+        for g_id, t_key in (
+            ("eco", "gpu_eco"),
+            ("hybrid", "gpu_hybrid"),
+            ("ultimate", "gpu_ultimate"),
         ):
-            btn = Gtk.Button()
-            btn.add_css_class("mode-card")
-            btn.set_vexpand(True)
-
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
-            box.set_valign(Gtk.Align.CENTER)
-
-            top_r = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            top_r.append(self._mono_icon(icon_n, size=18))
-            t_lbl = self._bind_text(Gtk.Label(xalign=0.0), t_key)
-            t_lbl.add_css_class("card-title")
-            t_lbl.set_hexpand(True)
-            top_r.append(t_lbl)
-
-            d_lbl = self._bind_text(Gtk.Label(xalign=0.0), d_key)
-            d_lbl.add_css_class("card-desc")
-            d_lbl.set_wrap(True)
-
-            box.append(top_r)
-            box.append(d_lbl)
-            btn.set_child(box)
+            btn = self._bind_text(Gtk.Button(), t_key, "set_label")
+            btn.add_css_class("seg-item")
             btn.connect("clicked", lambda _b, m=g_id: self._on_select_gpu_mode(m))
-            row.append(btn)
+            well.append(btn)
             registry[g_id] = btn
-        return row
+        return well
 
     # ------------------------------------------------------------------
     # Page 2: Fan Curves
@@ -603,40 +558,41 @@ class AsusControlWindow(Adw.ApplicationWindow):
     def _build_fans_page(self) -> Gtk.Widget:
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         page.set_margin_top(16)
-        page.set_margin_bottom(18)
-        page.set_margin_start(18)
-        page.set_margin_end(18)
+        page.set_margin_bottom(22)
+        page.set_margin_start(22)
+        page.set_margin_end(22)
         page.set_hexpand(True)
         page.set_vexpand(True)
 
-        ctrl_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=11)
-        ctrl_card.add_css_class("surface-card")
+        ctrl_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        ctrl_card.add_css_class("standby-tile")
         ctrl_card.set_hexpand(True)
 
-        top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         titles.set_hexpand(True)
-        f_eye = self._bind_text(Gtk.Label(xalign=0.0), "sec_fan_studio")
-        f_eye.add_css_class("section-eyebrow")
+        f_title = self._bind_text(Gtk.Label(xalign=0.0), "sec_fan_studio")
+        f_title.add_css_class("tile-heading")
         f_sub = self._bind_text(Gtk.Label(xalign=0.0), "sec_fan_sub")
-        f_sub.add_css_class("section-sub")
-        titles.append(f_eye)
+        f_sub.add_css_class("tile-sub")
+        titles.append(f_title)
         titles.append(f_sub)
         top_row.append(titles)
 
-        prof_tabs = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        prof_tabs.set_valign(Gtk.Align.CENTER)
+        prof_well = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        prof_well.add_css_class("seg-well")
+        prof_well.set_valign(Gtk.Align.CENTER)
         for p_id, p_key in (
             ("quiet", "profile_quiet"),
             ("balanced", "profile_balanced"),
             ("performance", "profile_performance"),
         ):
             btn = self._bind_text(Gtk.Button(), p_key, "set_label")
-            btn.add_css_class("seg-pill")
+            btn.add_css_class("seg-item")
             btn.connect("clicked", lambda _b, p=p_id: self._select_fan_edit_profile(p))
-            prof_tabs.append(btn)
+            prof_well.append(btn)
             self._fan_prof_btns[p_id] = btn
-        top_row.append(prof_tabs)
+        top_row.append(prof_well)
         ctrl_card.append(top_row)
 
         self.fan_authority_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -683,7 +639,7 @@ class AsusControlWindow(Adw.ApplicationWindow):
 
         preset_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         p_lbl = self._bind_text(Gtk.Label(xalign=0.0), "fan_preset_label")
-        p_lbl.add_css_class("card-desc")
+        p_lbl.add_css_class("tile-sub")
         preset_row.append(p_lbl)
 
         presets_wrap = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -709,7 +665,7 @@ class AsusControlWindow(Adw.ApplicationWindow):
         ctrl_card.append(preset_row)
         page.append(ctrl_card)
 
-        editors_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        editors_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
         editors_row.set_homogeneous(True)
         editors_row.set_hexpand(True)
         editors_row.set_vexpand(True)
@@ -729,7 +685,7 @@ class AsusControlWindow(Adw.ApplicationWindow):
         editors_row.append(self.cpu_curve_editor)
         editors_row.append(self.gpu_curve_editor)
         page.append(editors_row)
-        return page
+        return self._clamp_page(page, max_width=1360, tight=1000)
 
     # ------------------------------------------------------------------
     # Page 3: Keyboard Aura
@@ -737,25 +693,23 @@ class AsusControlWindow(Adw.ApplicationWindow):
     def _build_aura_page(self) -> Gtk.Widget:
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         page.set_margin_top(16)
-        page.set_margin_bottom(18)
-        page.set_margin_start(18)
-        page.set_margin_end(18)
+        page.set_margin_bottom(22)
+        page.set_margin_start(22)
+        page.set_margin_end(22)
         page.set_hexpand(True)
-        page.set_vexpand(True)
 
         prev_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        prev_card.add_css_class("surface-card")
+        prev_card.add_css_class("standby-tile")
         prev_card.set_hexpand(True)
-        prev_card.set_vexpand(True)
 
         hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        t_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        t_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         t_box.set_hexpand(True)
-        a_eye = self._bind_text(Gtk.Label(xalign=0.0), "sec_aura")
-        a_eye.add_css_class("section-eyebrow")
+        a_title = self._bind_text(Gtk.Label(xalign=0.0), "sec_aura")
+        a_title.add_css_class("tile-heading")
         a_sub = self._bind_text(Gtk.Label(xalign=0.0), "sec_aura_sub")
-        a_sub.add_css_class("section-sub")
-        t_box.append(a_eye)
+        a_sub.add_css_class("tile-sub")
+        t_box.append(a_title)
         t_box.append(a_sub)
         hdr.append(t_box)
 
@@ -766,6 +720,8 @@ class AsusControlWindow(Adw.ApplicationWindow):
         prev_card.append(hdr)
 
         self.kbd_preview = KeyboardAuraPreview()
+        self.kbd_preview.set_vexpand(False)
+        self.kbd_preview.set_content_height(210)
         prev_card.append(self.kbd_preview)
         page.append(prev_card)
 
@@ -773,50 +729,53 @@ class AsusControlWindow(Adw.ApplicationWindow):
         split.set_homogeneous(True)
         split.set_hexpand(True)
 
-        left_c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        left_c.add_css_class("surface-card")
+        left_c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        left_c.add_css_class("standby-tile")
 
         lbl_eff = self._bind_text(Gtk.Label(xalign=0.0), "aura_effect")
-        lbl_eff.add_css_class("card-title")
+        lbl_eff.add_css_class("tile-heading")
         left_c.append(lbl_eff)
 
-        eff_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        eff_row.set_homogeneous(True)
+        eff_well = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        eff_well.add_css_class("seg-well")
+        eff_well.set_homogeneous(True)
         for m_idx, m_key in AURA_MODES:
             btn = self._bind_text(Gtk.Button(), m_key, "set_label")
-            btn.add_css_class("seg-pill")
+            btn.add_css_class("seg-item")
             btn.connect("clicked", lambda _b, v=m_idx: self._on_set_aura(mode=v))
-            eff_row.append(btn)
+            eff_well.append(btn)
             self._aura_btns_full[m_idx] = btn
-        left_c.append(eff_row)
+        left_c.append(eff_well)
 
         lbl_br = self._bind_text(Gtk.Label(xalign=0.0), "aura_brightness")
-        lbl_br.add_css_class("card-title")
+        lbl_br.add_css_class("tile-heading")
         left_c.append(lbl_br)
 
-        br_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        br_row.set_homogeneous(True)
+        br_well = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        br_well.add_css_class("seg-well")
+        br_well.set_homogeneous(True)
         for lvl in range(4):
             btn = self._bind_text(Gtk.Button(), f"bright_{lvl}", "set_label")
-            btn.add_css_class("seg-pill")
+            btn.add_css_class("seg-item")
             btn.connect("clicked", lambda _b, v=lvl: self._on_set_aura(brightness=v))
-            br_row.append(btn)
+            br_well.append(btn)
             self._bright_btns_aura[lvl] = btn
-        left_c.append(br_row)
+        left_c.append(br_well)
 
         lbl_sp = self._bind_text(Gtk.Label(xalign=0.0), "aura_speed")
-        lbl_sp.add_css_class("card-title")
+        lbl_sp.add_css_class("tile-heading")
         left_c.append(lbl_sp)
 
-        sp_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        sp_row.set_homogeneous(True)
+        sp_well = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        sp_well.add_css_class("seg-well")
+        sp_well.set_homogeneous(True)
         for s_idx in range(3):
             btn = self._bind_text(Gtk.Button(), f"speed_{s_idx}", "set_label")
-            btn.add_css_class("seg-pill")
+            btn.add_css_class("seg-item")
             btn.connect("clicked", lambda _b, v=s_idx: self._on_set_aura(speed=v))
-            sp_row.append(btn)
+            sp_well.append(btn)
             self._speed_btns[s_idx] = btn
-        left_c.append(sp_row)
+        left_c.append(sp_well)
 
         sl_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         sl_row.set_margin_top(4)
@@ -825,7 +784,7 @@ class AsusControlWindow(Adw.ApplicationWindow):
         sl_t = self._bind_text(Gtk.Label(xalign=0.0), "kbd_sleep_anim")
         sl_t.add_css_class("card-title")
         sl_d = self._bind_text(Gtk.Label(xalign=0.0), "kbd_sleep_anim_desc")
-        sl_d.add_css_class("card-desc")
+        sl_d.add_css_class("tile-sub")
         sl_d.set_wrap(True)
         sl_txt.append(sl_t)
         sl_txt.append(sl_d)
@@ -840,12 +799,12 @@ class AsusControlWindow(Adw.ApplicationWindow):
         split.append(left_c)
 
         # Right card: Personal Editable Color Palette + HEX + Live R/G/B Sliders
-        right_c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        right_c.add_css_class("surface-card")
+        right_c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        right_c.add_css_class("standby-tile")
 
         pal_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         lbl_sw = self._bind_text(Gtk.Label(xalign=0.0), "aura_presets")
-        lbl_sw.add_css_class("card-title")
+        lbl_sw.add_css_class("tile-heading")
         lbl_sw.set_hexpand(True)
         pal_hdr.append(lbl_sw)
 
@@ -874,7 +833,7 @@ class AsusControlWindow(Adw.ApplicationWindow):
 
         picker_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         p_lbl = self._bind_text(Gtk.Label(xalign=0.0), "aura_color")
-        p_lbl.add_css_class("card-desc")
+        p_lbl.add_css_class("tile-sub")
         p_lbl.set_hexpand(True)
 
         self.hex_entry = Gtk.Entry()
@@ -902,7 +861,7 @@ class AsusControlWindow(Adw.ApplicationWindow):
 
         split.append(right_c)
         page.append(split)
-        return page
+        return self._clamp_page(page, max_width=1160, tight=900)
 
     def _create_rgb_slider(self, channel_label: str, parent: Gtk.Box) -> Gtk.Scale:
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -926,31 +885,32 @@ class AsusControlWindow(Adw.ApplicationWindow):
     # Page 4: GPU & System
     # ------------------------------------------------------------------
     def _build_system_page(self) -> Gtk.Widget:
-        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
         page.set_margin_top(16)
-        page.set_margin_bottom(18)
-        page.set_margin_start(18)
-        page.set_margin_end(18)
+        page.set_margin_bottom(22)
+        page.set_margin_start(22)
+        page.set_margin_end(22)
         page.set_hexpand(True)
-        page.set_vexpand(True)
 
-        g_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=11)
-        g_card.add_css_class("surface-card")
+        g_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        g_card.add_css_class("standby-tile")
         g_card.set_hexpand(True)
-        g_card.set_vexpand(True)
 
-        g_t_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
-        g_eye = self._bind_text(Gtk.Label(xalign=0.0), "sec_gpu_mode")
-        g_eye.add_css_class("section-eyebrow")
+        g_t_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        g_title = self._bind_text(Gtk.Label(xalign=0.0), "sec_gpu_mode")
+        g_title.add_css_class("tile-heading")
         g_sub = self._bind_text(Gtk.Label(xalign=0.0), "sec_gpu_sub")
-        g_sub.add_css_class("section-sub")
-        g_t_col.append(g_eye)
+        g_sub.add_css_class("tile-sub")
+        g_t_col.append(g_title)
         g_t_col.append(g_sub)
         g_card.append(g_t_col)
 
-        sys_gpu_row = self._create_gpu_mode_row(self._gpu_cards_sys)
-        sys_gpu_row.set_vexpand(True)
-        g_card.append(sys_gpu_row)
+        g_card.append(self._create_gpu_seg_well(self._gpu_btns_sys))
+
+        self.gpu_active_desc_sys = Gtk.Label(xalign=0.0)
+        self.gpu_active_desc_sys.add_css_class("tile-sub")
+        self.gpu_active_desc_sys.set_wrap(True)
+        g_card.append(self.gpu_active_desc_sys)
 
         self.gpu_banner_sys = Gtk.Label(xalign=0.0)
         self.gpu_banner_sys.add_css_class("info-banner")
@@ -960,38 +920,37 @@ class AsusControlWindow(Adw.ApplicationWindow):
         page.append(g_card)
 
         b_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        b_card.add_css_class("surface-card")
-        b_card.set_vexpand(True)
+        b_card.add_css_class("standby-tile")
 
-        b_hdr = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        b_hdr = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         bt_lbl = self._bind_text(Gtk.Label(xalign=0.0), "battery_limit")
-        bt_lbl.add_css_class("card-title")
+        bt_lbl.add_css_class("tile-heading")
         bd_lbl = self._bind_text(Gtk.Label(xalign=0.0), "battery_limit_desc")
-        bd_lbl.add_css_class("card-desc")
+        bd_lbl.add_css_class("tile-sub")
         bd_lbl.set_wrap(True)
         b_hdr.append(bt_lbl)
         b_hdr.append(bd_lbl)
         b_card.append(b_hdr)
 
-        b_pills = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        b_pills.set_homogeneous(True)
+        b_well = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        b_well.add_css_class("seg-well")
+        b_well.set_homogeneous(True)
         for lim, l_key in ((60, "bat_60"), (80, "bat_80"), (100, "bat_100")):
             btn = self._bind_text(Gtk.Button(), l_key, "set_label")
-            btn.add_css_class("seg-pill")
+            btn.add_css_class("seg-item")
             btn.connect("clicked", lambda _b, v=lim: self._on_set_charge_limit(v))
-            b_pills.append(btn)
+            b_well.append(btn)
             self._bat_btns_sys[lim] = btn
-        b_card.append(b_pills)
+        b_card.append(b_well)
 
-        od_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        od_row.set_vexpand(True)
-        od_row.set_valign(Gtk.Align.CENTER)
+        od_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        od_row.set_margin_top(6)
         od_txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         od_txt.set_hexpand(True)
         ot = self._bind_text(Gtk.Label(xalign=0.0), "panel_od")
         ot.add_css_class("card-title")
         od = self._bind_text(Gtk.Label(xalign=0.0), "panel_od_desc")
-        od.add_css_class("card-desc")
+        od.add_css_class("tile-sub")
         od.set_wrap(True)
         od_txt.append(ot)
         od_txt.append(od)
@@ -1003,57 +962,60 @@ class AsusControlWindow(Adw.ApplicationWindow):
         od_row.append(self.sw_overdrive_sys)
         b_card.append(od_row)
         page.append(b_card)
-        return page
+        return self._clamp_page(page, max_width=880, tight=700)
 
     # ------------------------------------------------------------------
     # Page 5: App Settings (Themes, Language & Model-Specific Hotkeys)
     # ------------------------------------------------------------------
     def _build_settings_page(self) -> Gtk.Widget:
-        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
         page.set_margin_top(16)
-        page.set_margin_bottom(18)
-        page.set_margin_start(18)
-        page.set_margin_end(18)
+        page.set_margin_bottom(22)
+        page.set_margin_start(22)
+        page.set_margin_end(22)
         page.set_hexpand(True)
-        page.set_vexpand(True)
 
         # 1. Appearance & Theme Selector
         th_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        th_card.add_css_class("surface-card")
+        th_card.add_css_class("standby-tile")
 
         th_hdr = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        th_eye = self._bind_text(Gtk.Label(xalign=0.0), "sec_settings_appearance")
-        th_eye.add_css_class("section-eyebrow")
+        th_title = self._bind_text(Gtk.Label(xalign=0.0), "sec_settings_appearance")
+        th_title.add_css_class("tile-heading")
         th_sub = self._bind_text(Gtk.Label(xalign=0.0), "sec_settings_appearance_sub")
-        th_sub.add_css_class("section-sub")
-        th_hdr.append(th_eye)
+        th_sub.add_css_class("tile-sub")
+        th_hdr.append(th_title)
         th_hdr.append(th_sub)
         th_card.append(th_hdr)
 
-        th_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        th_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         th_row.set_homogeneous(True)
         for theme_id in THEMES:
             spec = THEME_SPECS[theme_id]
             btn = Gtk.Button()
-            btn.add_css_class("mode-card")
+            btn.add_css_class("seg-pill")
             inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             inner.set_halign(Gtk.Align.CENTER)
 
             dot = Gtk.DrawingArea()
-            dot.set_content_width(14)
-            dot.set_content_height(14)
+            dot.set_content_width(12)
+            dot.set_content_height(12)
             dot.set_valign(Gtk.Align.CENTER)
             rgb = spec.accent_rgb
 
-            def _draw_dot(_a: Gtk.DrawingArea, cr: Any, w: int, h: int, c: tuple[float, float, float] = rgb) -> None:
-                import math
-                cr.arc(w / 2.0, h / 2.0, 5.5, 0, 2 * math.pi)
+            def _draw_dot(
+                _a: Gtk.DrawingArea,
+                cr: Any,
+                w: int,
+                h: int,
+                c: tuple[float, float, float] = rgb,
+            ) -> None:
+                cr.arc(w / 2.0, h / 2.0, 5.0, 0, 2 * math.pi)
                 cr.set_source_rgb(*c)
                 cr.fill()
 
             dot.set_draw_func(_draw_dot)
             lbl = self._bind_text(Gtk.Label(), f"theme_{theme_id}")
-            lbl.add_css_class("card-title")
             inner.append(dot)
             inner.append(lbl)
             btn.set_child(inner)
@@ -1065,46 +1027,46 @@ class AsusControlWindow(Adw.ApplicationWindow):
 
         # 2. Language Selector
         lang_card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
-        lang_card.add_css_class("surface-card")
+        lang_card.add_css_class("standby-tile")
 
         lang_txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         lang_txt.set_hexpand(True)
-        l_eye = self._bind_text(Gtk.Label(xalign=0.0), "sec_settings_language")
-        l_eye.add_css_class("section-eyebrow")
+        l_title = self._bind_text(Gtk.Label(xalign=0.0), "sec_settings_language")
+        l_title.add_css_class("tile-heading")
         l_sub = self._bind_text(Gtk.Label(xalign=0.0), "sec_settings_language_sub")
-        l_sub.add_css_class("section-sub")
-        lang_txt.append(l_eye)
+        l_sub.add_css_class("tile-sub")
+        lang_txt.append(l_title)
         lang_txt.append(l_sub)
         lang_card.append(lang_txt)
 
-        lang_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        lang_btns.set_valign(Gtk.Align.CENTER)
+        lang_well = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        lang_well.add_css_class("seg-well")
+        lang_well.set_valign(Gtk.Align.CENTER)
         self.btn_lang_tr = self._bind_text(Gtk.Button(), "lang_tr", "set_label")
-        self.btn_lang_tr.add_css_class("seg-pill")
+        self.btn_lang_tr.add_css_class("seg-item")
         self.btn_lang_tr.connect("clicked", lambda _b: self._select_language("tr"))
 
         self.btn_lang_en = self._bind_text(Gtk.Button(), "lang_en", "set_label")
-        self.btn_lang_en.add_css_class("seg-pill")
+        self.btn_lang_en.add_css_class("seg-item")
         self.btn_lang_en.connect("clicked", lambda _b: self._select_language("en"))
 
-        lang_btns.append(self.btn_lang_tr)
-        lang_btns.append(self.btn_lang_en)
-        lang_card.append(lang_btns)
+        lang_well.append(self.btn_lang_tr)
+        lang_well.append(self.btn_lang_en)
+        lang_card.append(lang_well)
         page.append(lang_card)
 
         # 3. Model-Specific Hardware Hotkey Profile & OSD
         hk_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        hk_card.add_css_class("surface-card")
-        hk_card.set_vexpand(True)
+        hk_card.add_css_class("standby-tile")
 
         hk_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         hk_hdr = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         hk_hdr.set_hexpand(True)
-        h_eye = self._bind_text(Gtk.Label(xalign=0.0), "sec_settings_hotkeys")
-        h_eye.add_css_class("section-eyebrow")
+        h_title = self._bind_text(Gtk.Label(xalign=0.0), "sec_settings_hotkeys")
+        h_title.add_css_class("tile-heading")
         h_sub = self._bind_text(Gtk.Label(xalign=0.0), "sec_settings_hotkeys_sub")
-        h_sub.add_css_class("section-sub")
-        hk_hdr.append(h_eye)
+        h_sub.add_css_class("tile-sub")
+        hk_hdr.append(h_title)
         hk_hdr.append(h_sub)
         hk_top.append(hk_hdr)
 
@@ -1115,9 +1077,9 @@ class AsusControlWindow(Adw.ApplicationWindow):
         hk_top.append(btn_osd)
         hk_card.append(hk_top)
 
-        # Series Selector Pills
-        hk_pills = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        hk_pills.set_homogeneous(True)
+        hk_well = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        hk_well.add_css_class("seg-well")
+        hk_well.set_homogeneous(True)
         for pid, label_str, is_i18n in (
             ("auto", "hk_auto", True),
             ("tuf", "TUF Gaming", False),
@@ -1130,17 +1092,16 @@ class AsusControlWindow(Adw.ApplicationWindow):
                 if is_i18n
                 else Gtk.Button(label=label_str)
             )
-            btn.add_css_class("seg-pill")
+            btn.add_css_class("seg-item")
             btn.connect("clicked", lambda _b, p=pid: self._on_select_hotkey_profile(p))
-            hk_pills.append(btn)
+            hk_well.append(btn)
             self._hk_profile_btns[pid] = btn
-        hk_card.append(hk_pills)
+        hk_card.append(hk_well)
 
         self.hk_active_profile_lbl = Gtk.Label(xalign=0.0)
-        self.hk_active_profile_lbl.add_css_class("card-desc")
+        self.hk_active_profile_lbl.add_css_class("tile-sub")
         hk_card.append(self.hk_active_profile_lbl)
 
-        # Structured Shortcut Table for the active laptop series
         self.hk_table_chips: dict[str, Gtk.Label] = {}
         table_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         for field_key, i18n_key in (
@@ -1163,7 +1124,7 @@ class AsusControlWindow(Adw.ApplicationWindow):
 
         hk_card.append(table_box)
         page.append(hk_card)
-        return page
+        return self._clamp_page(page, max_width=880, tight=700)
 
     # ------------------------------------------------------------------
     # Dynamic User Color Palette Rendering
@@ -1322,7 +1283,7 @@ class AsusControlWindow(Adw.ApplicationWindow):
             self.btn_lang_en.remove_css_class("active")
             (self.btn_lang_tr if i18n.lang == "tr" else self.btn_lang_en).add_css_class("active")
 
-            # Full-speed fan button & Profile cards
+            # Full-speed fan button & Profile segmented control
             if self.full_fan_active:
                 self.btn_full_fan.set_label(i18n.t("full_fan_active"))
                 self.btn_full_fan.add_css_class("active")
@@ -1330,22 +1291,31 @@ class AsusControlWindow(Adw.ApplicationWindow):
                 self.btn_full_fan.set_label(i18n.t("full_fan_btn"))
                 self.btn_full_fan.remove_css_class("active")
 
-            for p_id, (btn, c_badge) in self._profile_cards.items():
+            for p_id, btn in self._profile_btns.items():
                 if p_id == self.config.profile:
                     btn.add_css_class("active")
                 else:
                     btn.remove_css_class("active")
-                fc_obj = self.config.fan_curves.get(p_id)
-                c_badge.set_visible(bool(fc_obj and fc_obj.enabled))
 
-            # GPU cards
+            prof_desc_key = f"profile_{self.config.profile}_desc"
+            fc_active = self.config.fan_curves.get(self.config.profile)
+            desc_str = i18n.t(prof_desc_key)
+            if fc_active and fc_active.enabled:
+                desc_str = f"{desc_str}  •  {i18n.t('fan_custom_active')}"
+            self.prof_active_desc.set_text(desc_str)
+
+            # GPU segmented controls
             active_gpu = self.config.desired_gpu_mode or self.gpu_status.get("mode", "hybrid")
-            for reg in (self._gpu_cards_ov, self._gpu_cards_sys):
+            for reg in (self._gpu_btns_ov, self._gpu_btns_sys):
                 for g_id, btn in reg.items():
                     if g_id == active_gpu:
                         btn.add_css_class("active")
                     else:
                         btn.remove_css_class("active")
+
+            gpu_desc_txt = i18n.t(f"gpu_{active_gpu}_desc")
+            self.gpu_active_desc_ov.set_text(gpu_desc_txt)
+            self.gpu_active_desc_sys.set_text(gpu_desc_txt)
 
             pending_reb = bool(self.gpu_status.get("pending_reboot")) or (
                 self.gpu_transition_note == "pending_reboot"
@@ -1465,12 +1435,13 @@ class AsusControlWindow(Adw.ApplicationWindow):
 
             self.cpu_curve_editor.set_points(fc.cpu)
             self.gpu_curve_editor.set_points(fc.gpu)
+
+            if self._last_telemetry:
+                self._push_standby_hero(self._last_telemetry)
         finally:
             self._updating_ui = False
 
-    def _apply_telemetry_to_ui(self, t: dict[str, Any]) -> None:
-        if not t:
-            return
+    def _push_standby_hero(self, t: dict[str, Any]) -> None:
         cpu_t = float(t.get("cpu_temp", 0.0))
         cpu_rpm = int(t.get("cpu_fan_rpm", 0))
         gpu_rpm = int(t.get("gpu_fan_rpm", 0))
@@ -1478,34 +1449,51 @@ class AsusControlWindow(Adw.ApplicationWindow):
         dgpu_t = t.get("dgpu_temp")
         igpu_t = float(t.get("igpu_temp", 0.0))
         dgpu_w = t.get("dgpu_power_w")
-
-        bat_pct = t.get("battery_percent", 100)
-        self.gauge_cpu_temp.update_metric(
-            cpu_t,
-            f"{cpu_t:.1f} °C",
-            f"Pil %{bat_pct}" if i18n.lang == "tr" else f"Bat {bat_pct}%",
-        )
+        bat_pct = int(t.get("battery_percent", 100))
 
         if dgpu_state == "disabled":
-            self.gauge_gpu_temp.update_metric(igpu_t, f"{igpu_t:.1f} °C", i18n.t("dgpu_disabled"))
             eff_gpu_t = igpu_t
+            gpu_sub = i18n.t("dgpu_disabled")
         elif dgpu_state == "sleeping" or dgpu_t is None:
-            self.gauge_gpu_temp.update_metric(igpu_t, f"{igpu_t:.1f} °C", i18n.t("dgpu_sleeping"))
+            eff_gpu_t = igpu_t
+            gpu_sub = i18n.t("dgpu_sleeping")
+        else:
+            eff_gpu_t = float(dgpu_t)
+            gpu_sub = f"{dgpu_w:.0f} W" if dgpu_w is not None else i18n.t("dgpu_active")
+
+        prof_lbl = i18n.t(f"profile_{self.config.profile}")
+        self.standby_hero.update_state(
+            cpu_temp=cpu_t,
+            gpu_temp=eff_gpu_t,
+            gpu_sub=gpu_sub,
+            cpu_rpm=cpu_rpm,
+            gpu_rpm=gpu_rpm,
+            bat_pct=bat_pct,
+            profile_label=prof_lbl,
+            full_fan=self.full_fan_active,
+        )
+
+    def _apply_telemetry_to_ui(self, t: dict[str, Any]) -> None:
+        if not t:
+            return
+        self._last_telemetry = t
+        cpu_t = float(t.get("cpu_temp", 0.0))
+        cpu_rpm = int(t.get("cpu_fan_rpm", 0))
+        gpu_rpm = int(t.get("gpu_fan_rpm", 0))
+        dgpu_state = t.get("dgpu_state", "active")
+        dgpu_t = t.get("dgpu_temp")
+        igpu_t = float(t.get("igpu_temp", 0.0))
+
+        if dgpu_state in ("disabled", "sleeping") or dgpu_t is None:
             eff_gpu_t = igpu_t
         else:
-            w_sub = (
-                f"{dgpu_w:.0f} W" if dgpu_w is not None else i18n.t("dgpu_active")
-            )
-            self.gauge_gpu_temp.update_metric(float(dgpu_t), f"{float(dgpu_t):.1f} °C", w_sub)
             eff_gpu_t = float(dgpu_t)
-
-        self.gauge_cpu_fan.update_metric(float(cpu_rpm), f"{cpu_rpm} {i18n.t('rpm_unit')}", "PWM1")
-        self.gauge_gpu_fan.update_metric(float(gpu_rpm), f"{gpu_rpm} {i18n.t('rpm_unit')}", "PWM2")
 
         if "full_fan" in t and bool(t["full_fan"]) != self.full_fan_active:
             self.full_fan_active = bool(t["full_fan"])
             self._sync_ui_from_state()
 
+        self._push_standby_hero(t)
         self.cpu_curve_editor.update_live_telemetry(cpu_t, cpu_rpm)
         self.gpu_curve_editor.update_live_telemetry(eff_gpu_t, gpu_rpm)
 
@@ -1798,16 +1786,14 @@ class AsusControlWindow(Adw.ApplicationWindow):
         self._sync_ui_from_state()
         self._rpc_async(
             "reset_fan_curve_bios",
-            on_done=lambda _r: self.refresh_full_state(),
             profile=prof,
+            activate_profile=True,
         )
 
     def _on_test_osd(self, *_args: object) -> None:
-        self.osd.show_from_event(
-            {
-                "kind": "profile",
-                "profile": self.config.profile,
-                "custom_curve": self.config.fan_curves[self.config.profile].enabled,
-                "full_fan": self.full_fan_active,
-            }
+        self.osd.show(
+            i18n.t("osd_profile_title"),
+            i18n.t(f"profile_{self.config.profile}"),
+            icon=self.config.profile,
+            progress=72,
         )

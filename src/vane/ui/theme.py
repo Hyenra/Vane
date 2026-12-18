@@ -1,7 +1,7 @@
-"""Multi-theme GTK4 stylesheet engine (Graphite, Midnight, Nord, Amber, Light).
+"""Apple StandBy & Control Center inspired multi-theme GTK4 stylesheet engine.
 
-Designed for clean, restrained native desktop aesthetics (COSMIC / Linear / macOS)
-with zero neon clutter and instant live theme switching.
+Pure matte black (#000000) StandBy default with borderless tonal squircles (#141416),
+zero neon glow shadows, zero AI-slop nested borders, and 5 live themes.
 """
 
 from __future__ import annotations
@@ -22,140 +22,128 @@ class ThemeSpec:
     is_light: bool
     bg: str
     sidebar_bg: str
-    card_bg: str
-    item_bg: str
-    item_hover: str
-    border: str
-    border_strong: str
+    tile_bg: str
+    well_bg: str
+    well_hover: str
+    pill_active_bg: str
+    pill_active_fg: str
     text: str
     text_muted: str
     accent: str
     accent_rgb: tuple[float, float, float]
     accent_soft: str
-    accent_border: str
-    accent_fg: str
     danger: str
-    danger_soft: str
+    danger_rgb: tuple[float, float, float]
     success: str
-    success_soft: str
-    swatch_hex: str
+    success_rgb: tuple[float, float, float]
+    hairline: str
 
 
 THEME_SPECS: dict[str, ThemeSpec] = {
     "graphite": ThemeSpec(
         id="graphite",
         is_light=False,
-        bg="#111317",
-        sidebar_bg="#0d0f13",
-        card_bg="#171a20",
-        item_bg="#1d2129",
-        item_hover="#242934",
-        border="#262b35",
-        border_strong="#363d4c",
-        text="#eef1f6",
-        text_muted="#8b93a6",
-        accent="#4e8df5",
-        accent_rgb=(0.31, 0.55, 0.96),
-        accent_soft="rgba(78, 141, 245, 0.14)",
-        accent_border="rgba(78, 141, 245, 0.55)",
-        accent_fg="#ffffff",
-        danger="#e55353",
-        danger_soft="rgba(229, 83, 83, 0.14)",
-        success="#2eb872",
-        success_soft="rgba(46, 184, 114, 0.14)",
-        swatch_hex="#4e8df5",
+        bg="#000000",
+        sidebar_bg="#0a0a0c",
+        tile_bg="#141416",
+        well_bg="#1f1f23",
+        well_hover="#2a2a30",
+        pill_active_bg="#f5f5f7",
+        pill_active_fg="#000000",
+        text="#f5f5f7",
+        text_muted="#8e8e93",
+        accent="#ff9f0a",
+        accent_rgb=(1.0, 0.62, 0.04),
+        accent_soft="rgba(255, 159, 10, 0.16)",
+        danger="#ff453a",
+        danger_rgb=(1.0, 0.27, 0.23),
+        success="#30d158",
+        success_rgb=(0.19, 0.82, 0.35),
+        hairline="rgba(255, 255, 255, 0.06)",
     ),
     "midnight": ThemeSpec(
         id="midnight",
         is_light=False,
-        bg="#08090c",
-        sidebar_bg="#050608",
-        card_bg="#101217",
-        item_bg="#161921",
-        item_hover="#1d212b",
-        border="#20242f",
-        border_strong="#303647",
-        text="#f2f4f8",
-        text_muted="#848c9e",
-        accent="#38bdf8",
-        accent_rgb=(0.22, 0.74, 0.97),
-        accent_soft="rgba(56, 189, 248, 0.13)",
-        accent_border="rgba(56, 189, 248, 0.52)",
-        accent_fg="#08090c",
-        danger="#f05252",
-        danger_soft="rgba(240, 82, 82, 0.14)",
-        success="#10b981",
-        success_soft="rgba(16, 185, 129, 0.14)",
-        swatch_hex="#38bdf8",
+        bg="#000000",
+        sidebar_bg="#090b10",
+        tile_bg="#11131a",
+        well_bg="#1c202b",
+        well_hover="#252b38",
+        pill_active_bg="#0a84ff",
+        pill_active_fg="#ffffff",
+        text="#f5f7fa",
+        text_muted="#868d9e",
+        accent="#0a84ff",
+        accent_rgb=(0.04, 0.52, 1.0),
+        accent_soft="rgba(10, 132, 255, 0.18)",
+        danger="#ff453a",
+        danger_rgb=(1.0, 0.27, 0.23),
+        success="#30d158",
+        success_rgb=(0.19, 0.82, 0.35),
+        hairline="rgba(255, 255, 255, 0.06)",
     ),
     "nord": ThemeSpec(
         id="nord",
         is_light=False,
-        bg="#242933",
-        sidebar_bg="#1f242d",
-        card_bg="#2e3440",
-        item_bg="#353c4a",
-        item_hover="#3f4758",
-        border="#3e4656",
-        border_strong="#4f596e",
+        bg="#1e222a",
+        sidebar_bg="#232832",
+        tile_bg="#2b313d",
+        well_bg="#363e4d",
+        well_hover="#414b5c",
+        pill_active_bg="#88c0d0",
+        pill_active_fg="#1e222a",
         text="#eceff4",
         text_muted="#9aa5b8",
         accent="#88c0d0",
         accent_rgb=(0.53, 0.75, 0.82),
-        accent_soft="rgba(136, 192, 208, 0.16)",
-        accent_border="rgba(136, 192, 208, 0.55)",
-        accent_fg="#1f242d",
+        accent_soft="rgba(136, 192, 208, 0.18)",
         danger="#bf616a",
-        danger_soft="rgba(191, 97, 106, 0.18)",
+        danger_rgb=(0.75, 0.38, 0.42),
         success="#a3be8c",
-        success_soft="rgba(163, 190, 140, 0.18)",
-        swatch_hex="#88c0d0",
+        success_rgb=(0.64, 0.75, 0.55),
+        hairline="rgba(255, 255, 255, 0.06)",
     ),
     "amber": ThemeSpec(
         id="amber",
         is_light=False,
-        bg="#121110",
-        sidebar_bg="#0d0c0b",
-        card_bg="#191715",
-        item_bg="#211e1b",
-        item_hover="#292521",
-        border="#2d2925",
-        border_strong="#403a34",
-        text="#f3efe9",
-        text_muted="#9a9186",
-        accent="#e58a3c",
-        accent_rgb=(0.90, 0.54, 0.24),
-        accent_soft="rgba(229, 138, 60, 0.15)",
-        accent_border="rgba(229, 138, 60, 0.55)",
-        accent_fg="#121110",
-        danger="#e05656",
-        danger_soft="rgba(224, 86, 86, 0.15)",
-        success="#49b675",
-        success_soft="rgba(73, 182, 117, 0.15)",
-        swatch_hex="#e58a3c",
+        bg="#080706",
+        sidebar_bg="#100e0c",
+        tile_bg="#171412",
+        well_bg="#241f1c",
+        well_hover="#302925",
+        pill_active_bg="#ff6b2b",
+        pill_active_fg="#080706",
+        text="#f6f1eb",
+        text_muted="#9c9186",
+        accent="#ff6b2b",
+        accent_rgb=(1.0, 0.42, 0.17),
+        accent_soft="rgba(255, 107, 43, 0.18)",
+        danger="#ff453a",
+        danger_rgb=(1.0, 0.27, 0.23),
+        success="#32d74b",
+        success_rgb=(0.20, 0.84, 0.29),
+        hairline="rgba(255, 255, 255, 0.06)",
     ),
     "light": ThemeSpec(
         id="light",
         is_light=True,
-        bg="#f3f4f6",
-        sidebar_bg="#eaecf0",
-        card_bg="#ffffff",
-        item_bg="#f5f6f8",
-        item_hover="#ebedf2",
-        border="#dcdfe6",
-        border_strong="#c5cad4",
-        text="#151821",
-        text_muted="#5c6475",
-        accent="#2563eb",
-        accent_rgb=(0.15, 0.39, 0.92),
-        accent_soft="rgba(37, 99, 235, 0.10)",
-        accent_border="rgba(37, 99, 235, 0.48)",
-        accent_fg="#ffffff",
-        danger="#dc2626",
-        danger_soft="rgba(220, 38, 38, 0.10)",
-        success="#16a34a",
-        success_soft="rgba(22, 163, 74, 0.12)",
-        swatch_hex="#2563eb",
+        bg="#f2f2f7",
+        sidebar_bg="#e8e8ed",
+        tile_bg="#ffffff",
+        well_bg="#ececf0",
+        well_hover="#e0e0e6",
+        pill_active_bg="#1c1c1e",
+        pill_active_fg="#ffffff",
+        text="#1c1c1e",
+        text_muted="#6e6e73",
+        accent="#007aff",
+        accent_rgb=(0.0, 0.48, 1.0),
+        accent_soft="rgba(0, 122, 255, 0.12)",
+        danger="#ff3b30",
+        danger_rgb=(1.0, 0.23, 0.19),
+        success="#34c759",
+        success_rgb=(0.20, 0.78, 0.35),
+        hairline="rgba(0, 0, 0, 0.07)",
     ),
 }
 
@@ -174,68 +162,64 @@ window.asus-main-window {{
     color: {t.text};
 }}
 
+/* Minimal Collapsible Rail */
 .vane-sidebar {{
     background-color: {t.sidebar_bg};
-    border-right: 1px solid {t.border};
-    padding: 12px 8px;
+    padding: 14px 8px;
 }}
 
 .brand-wordmark {{
-    font-size: 15px;
-    font-weight: 700;
-    letter-spacing: 0.4px;
+    font-size: 16px;
+    font-weight: 800;
     color: {t.text};
 }}
 
 button.sidebar-toggle-btn {{
     background: transparent;
-    border: 1px solid transparent;
-    border-radius: 8px;
-    padding: 6px;
-    min-width: 30px;
-    min-height: 30px;
+    border: none;
+    border-radius: 10px;
+    padding: 7px;
+    min-width: 34px;
+    min-height: 34px;
     box-shadow: none;
     color: {t.text_muted};
 }}
 
 button.sidebar-toggle-btn:hover {{
-    background-color: {t.item_hover};
+    background-color: {t.well_bg};
     color: {t.text};
 }}
 
 button.sidebar-nav-btn {{
     background: transparent;
-    border: 1px solid transparent;
-    border-radius: 9px;
-    padding: 8px 10px;
-    font-size: 13px;
-    font-weight: 500;
+    border: none;
+    border-radius: 12px;
+    padding: 9px 10px;
+    font-size: 13.5px;
+    font-weight: 600;
     color: {t.text_muted};
     box-shadow: none;
 }}
 
 button.sidebar-nav-btn:hover {{
-    background-color: {t.item_hover};
+    background-color: {t.well_bg};
     color: {t.text};
 }}
 
 button.sidebar-nav-btn.active {{
-    background-color: {t.accent_soft};
-    border-color: {t.accent_border};
+    background-color: {t.well_bg};
     color: {t.text};
-    font-weight: 600;
 }}
 
 .sidebar-device-card {{
-    background-color: {t.card_bg};
-    border: 1px solid {t.border};
-    border-radius: 10px;
-    padding: 9px 10px;
+    background-color: {t.tile_bg};
+    border-radius: 14px;
+    padding: 10px 12px;
 }}
 
 .device-name-lbl {{
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 700;
     color: {t.text};
 }}
 
@@ -244,90 +228,39 @@ button.sidebar-nav-btn.active {{
     color: {t.text_muted};
 }}
 
+/* Seamless Top Window Header */
 .vane-content-header {{
     background-color: {t.bg};
-    border-bottom: 1px solid {t.border};
-    padding: 4px 16px;
+    border: none;
+    padding: 6px 18px 0 18px;
 }}
 
 .page-header-title {{
-    font-size: 14.5px;
+    font-size: 16px;
     font-weight: 700;
     color: {t.text};
 }}
 
-.model-badge {{
-    background-color: {t.item_bg};
-    border: 1px solid {t.border};
-    border-radius: 7px;
-    padding: 3px 9px;
-    font-size: 11px;
-    font-weight: 500;
-    color: {t.text_muted};
-}}
-
-.telem-chip {{
-    background-color: {t.item_bg};
-    border: 1px solid {t.border};
-    border-radius: 6px;
-    padding: 2px 7px;
-    font-size: 10.5px;
-    font-weight: 600;
-    color: {t.text_muted};
-}}
-
-.telem-title {{
-    font-size: 12px;
-    font-weight: 600;
-    color: {t.text_muted};
-}}
-
-.telem-value {{
-    font-size: 21px;
-    font-weight: 700;
-    color: {t.text};
-}}
-
-.status-pill-ok {{
-    background-color: {t.success_soft};
-    border-radius: 6px;
-    padding: 2px 7px;
-    font-size: 10.5px;
-    font-weight: 600;
-    color: {t.success};
-}}
-
-.status-pill-warn {{
-    background-color: {t.danger_soft};
-    border-radius: 6px;
-    padding: 2px 7px;
-    font-size: 10.5px;
-    font-weight: 600;
-    color: {t.danger};
-}}
-
-.telemetry-card {{
-    background-color: {t.card_bg};
-    border: 1px solid {t.border};
-    border-radius: 12px;
-    padding: 13px 15px 10px 15px;
+/* Apple StandBy Borderless Tonal Squircles */
+.standby-tile {{
+    background-color: {t.tile_bg};
+    border-radius: 24px;
+    padding: 18px 20px;
 }}
 
 .surface-card {{
-    background-color: {t.card_bg};
-    border: 1px solid {t.border};
-    border-radius: 12px;
-    padding: 15px 18px;
+    background-color: {t.tile_bg};
+    border-radius: 22px;
+    padding: 18px 20px;
 }}
 
-.section-eyebrow {{
-    font-size: 11px;
+.tile-heading {{
+    font-size: 14px;
     font-weight: 700;
-    letter-spacing: 0.6px;
-    color: {t.text_muted};
+    color: {t.text};
 }}
 
-.section-sub {{
+.tile-sub {{
     font-size: 12px;
     color: {t.text_muted};
 }}
@@ -343,118 +276,160 @@ button.sidebar-nav-btn.active {{
     color: {t.text_muted};
 }}
 
-button.mode-card {{
-    background-color: {t.item_bg};
-    border: 1px solid {t.border};
-    border-radius: 10px;
-    padding: 13px 15px;
+/* Apple Segmented Control Well */
+.seg-well {{
+    background-color: {t.well_bg};
+    border-radius: 14px;
+    padding: 4px;
+}}
+
+button.seg-item {{
+    background: transparent;
+    border: none;
+    border-radius: 11px;
+    padding: 10px 12px;
+    font-size: 13px;
+    font-weight: 600;
+    color: {t.text_muted};
     box-shadow: none;
 }}
 
-button.mode-card:hover {{
-    background-color: {t.item_hover};
-    border-color: {t.border_strong};
+button.seg-item:hover {{
+    color: {t.text};
 }}
 
-button.mode-card.active {{
-    background-color: {t.accent_soft};
-    border-color: {t.accent_border};
+button.seg-item.active {{
+    background-color: {t.pill_active_bg};
+    color: {t.pill_active_fg};
+    font-weight: 700;
 }}
 
+/* Compact Pills & Actions */
 button.seg-pill {{
-    background-color: {t.item_bg};
-    border: 1px solid {t.border};
-    border-radius: 8px;
-    padding: 7px 12px;
-    font-size: 12px;
-    font-weight: 500;
+    background-color: {t.well_bg};
+    border: none;
+    border-radius: 12px;
+    padding: 8px 13px;
+    font-size: 12.5px;
+    font-weight: 600;
     color: {t.text_muted};
     box-shadow: none;
 }}
 
 button.seg-pill:hover {{
-    background-color: {t.item_hover};
+    background-color: {t.well_hover};
     color: {t.text};
 }}
 
 button.seg-pill.active {{
-    background-color: {t.accent_soft};
-    border-color: {t.accent_border};
-    color: {t.text};
-    font-weight: 600;
+    background-color: {t.pill_active_bg};
+    color: {t.pill_active_fg};
+    font-weight: 700;
 }}
 
 button.primary-action {{
-    background-color: {t.accent};
-    border: 1px solid {t.accent};
-    border-radius: 8px;
-    padding: 7px 15px;
-    font-size: 12px;
-    font-weight: 600;
-    color: {t.accent_fg};
+    background-color: {t.pill_active_bg};
+    border: none;
+    border-radius: 12px;
+    padding: 8px 16px;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: {t.pill_active_fg};
     box-shadow: none;
 }}
 
-button.primary-action:hover {{
-    opacity: 0.92;
-}}
-
 button.subtle-action {{
-    background-color: {t.item_bg};
-    border: 1px solid {t.border};
-    border-radius: 8px;
-    padding: 7px 13px;
+    background-color: {t.well_bg};
+    border: none;
+    border-radius: 12px;
+    padding: 8px 14px;
     font-size: 12px;
-    font-weight: 500;
+    font-weight: 600;
     color: {t.text};
     box-shadow: none;
 }}
 
 button.subtle-action:hover {{
-    background-color: {t.item_hover};
-    border-color: {t.border_strong};
+    background-color: {t.well_hover};
 }}
 
 button.full-fan-btn {{
-    background-color: {t.item_bg};
-    border: 1px solid {t.border};
-    border-radius: 8px;
-    padding: 5px 12px;
-    font-size: 11.5px;
-    font-weight: 600;
-    color: {t.text};
+    background-color: {t.well_bg};
+    border: none;
+    border-radius: 12px;
+    padding: 7px 13px;
+    font-size: 12px;
+    font-weight: 700;
+    color: {t.text_muted};
     box-shadow: none;
 }}
 
 button.full-fan-btn:hover {{
-    border-color: {t.danger};
-    color: {t.danger};
+    background-color: {t.well_hover};
+    color: {t.text};
 }}
 
 button.full-fan-btn.active {{
     background-color: {t.danger};
-    border-color: {t.danger};
     color: #ffffff;
+}}
+
+.status-pill-ok {{
+    color: {t.success};
+    font-size: 11px;
+    font-weight: 600;
+}}
+
+.status-pill-warn {{
+    color: {t.danger};
+    font-size: 11px;
+    font-weight: 600;
+}}
+
+.telem-chip {{
+    background-color: {t.well_bg};
+    border-radius: 9px;
+    padding: 3px 9px;
+    font-size: 11px;
+    font-weight: 600;
+    color: {t.text_muted};
+}}
+
+.hotkey-chip {{
+    background-color: {t.well_bg};
+    border-radius: 8px;
+    padding: 3px 9px;
+    font-family: monospace;
+    font-size: 11px;
+    font-weight: 700;
+    color: {t.text_muted};
 }}
 
 .info-banner {{
     background-color: {t.accent_soft};
-    border: 1px solid {t.accent_border};
-    border-radius: 9px;
-    padding: 9px 13px;
+    border-radius: 14px;
+    padding: 10px 14px;
     color: {t.text};
     font-size: 12px;
-    font-weight: 500;
+    font-weight: 600;
 }}
 
-.curve-badge {{
+.authority-box-factory {{
+    background-color: {t.well_bg};
+    border-radius: 14px;
+    padding: 11px 14px;
+}}
+
+.authority-box-custom {{
     background-color: {t.accent_soft};
-    border: 1px solid {t.accent_border};
-    border-radius: 6px;
-    padding: 2px 7px;
-    font-size: 10px;
-    font-weight: 600;
-    color: {t.accent};
+    border-radius: 14px;
+    padding: 11px 14px;
+}}
+
+.authority-box-full {{
+    background-color: rgba(255, 69, 58, 0.16);
+    border-radius: 14px;
+    padding: 11px 14px;
 }}
 
 flowboxchild {{
@@ -464,27 +439,23 @@ flowboxchild {{
 }}
 
 button.swatch-btn {{
-    border-radius: 8px;
-    min-width: 32px;
-    min-height: 32px;
+    border-radius: 999px;
+    min-width: 30px;
+    min-height: 30px;
     padding: 0;
-    border: 2px solid {t.border_strong};
+    border: 2px solid transparent;
     box-shadow: none;
 }}
 
-button.swatch-btn:hover {{
+button.swatch-btn.active {{
     border-color: {t.text};
 }}
 
-button.swatch-btn.active {{
-    border-color: {t.accent};
-}}
-
 button.danger-action {{
-    background-color: {t.danger_soft};
-    border: 1px solid {t.danger};
-    border-radius: 8px;
-    padding: 6px 12px;
+    background-color: rgba(255, 69, 58, 0.14);
+    border: none;
+    border-radius: 12px;
+    padding: 7px 13px;
     font-size: 12px;
     font-weight: 600;
     color: {t.danger};
@@ -492,21 +463,21 @@ button.danger-action {{
 }}
 
 entry.hex-entry {{
-    background-color: {t.item_bg};
-    border: 1px solid {t.border};
-    border-radius: 8px;
-    padding: 4px 10px;
+    background-color: {t.well_bg};
+    border: none;
+    border-radius: 10px;
+    padding: 5px 10px;
     font-family: monospace;
     font-size: 12.5px;
-    font-weight: 600;
+    font-weight: 700;
     color: {t.text};
-    min-height: 30px;
+    min-height: 32px;
 }}
 
 scale trough {{
-    background-color: {t.item_hover};
+    background-color: {t.well_bg};
     border-radius: 999px;
-    min-height: 5px;
+    min-height: 6px;
 }}
 
 scale highlight {{
@@ -515,49 +486,17 @@ scale highlight {{
 }}
 
 scale slider {{
-    background-color: {t.card_bg};
-    border: 2px solid {t.accent};
+    background-color: {t.text};
+    border: none;
     border-radius: 999px;
-    min-width: 14px;
-    min-height: 14px;
+    min-width: 16px;
+    min-height: 16px;
     margin: -5px 0;
 }}
 
-.authority-box-factory {{
-    background-color: {t.item_bg};
-    border: 1px solid {t.border};
-    border-radius: 10px;
-    padding: 10px 14px;
-}}
-
-.authority-box-custom {{
-    background-color: {t.accent_soft};
-    border: 1px solid {t.accent_border};
-    border-radius: 10px;
-    padding: 10px 14px;
-}}
-
-.authority-box-full {{
-    background-color: {t.danger_soft};
-    border: 1px solid {t.danger};
-    border-radius: 10px;
-    padding: 10px 14px;
-}}
-
-.hotkey-chip {{
-    background-color: {t.item_bg};
-    border: 1px solid {t.border_strong};
-    border-radius: 6px;
-    padding: 3px 8px;
-    font-family: monospace;
-    font-size: 11px;
-    font-weight: 600;
-    color: {t.text};
-}}
-
 .settings-row {{
-    padding: 8px 0;
-    border-bottom: 1px solid {t.border};
+    padding: 10px 0;
+    border-bottom: 1px solid {t.hairline};
 }}
 """
 
