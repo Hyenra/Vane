@@ -221,8 +221,5 @@
   "shortcut.kbdBrightness": "Klavye Parlaklığı",
   "shortcut.auraMode": "Aura RGB Efekti",
   "shortcut.touchpad": "Touchpad Aç / Kapat",
-  "shortcut.micMute": "Mikrofon Sustur",
-
-  "banner.udevPrompt": "Bazı donanım kontrolleri için yazma izni eksik — tek tıkla onarabilirsin.",
-  "banner.udevAction": "İzinleri Onar"
+  "shortcut.micMute": "Mikrofon Sustur"
 }

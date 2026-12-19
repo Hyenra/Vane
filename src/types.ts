@@ -67,13 +67,6 @@ export interface HardwareCapabilities {
   bootSound: boolean;
 }
 
-export interface PermissionStatus {
-  udevReady: boolean;
-  writableCount: number;
-  totalChecked: number;
-  missingPaths: string[];
-}
-
 export interface HotkeyDeviceInfo {
   name: string;
   path: string;

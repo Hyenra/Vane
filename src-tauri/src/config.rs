@@ -105,6 +105,11 @@ impl Default for AppConfig {
 
 pub fn config_path() -> PathBuf {
     let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
+    base.join("vane").join("config.json")
+}
+
+fn legacy_config_path() -> PathBuf {
+    let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
     base.join("asus-tuf-control").join("config.json")
 }
 
@@ -114,7 +119,11 @@ fn curves_equal(a: &[FanPoint], b: &[FanPoint]) -> bool {
 
 pub fn load_config() -> AppConfig {
     let path = config_path();
-    if let Ok(raw) = fs::read_to_string(&path) {
+    let raw_opt = fs::read_to_string(&path).ok().or_else(|| {
+        let legacy = legacy_config_path();
+        fs::read_to_string(&legacy).ok()
+    });
+    if let Some(raw) = raw_opt {
         if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&raw) {
             for p in ["quiet", "balanced", "performance", "manual"] {
                 let (def_cpu, def_gpu) = default_curves_for_profile(p);

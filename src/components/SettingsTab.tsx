@@ -313,7 +313,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         </div>
       </div>
 
-      {/* Right Column: Permissions / udev + Model Shortcuts & COSMIC CLI */}
+      {/* Right Column: vaned Daemon Status + Model Shortcuts & Wayland CLI */}
       <div className="flex flex-col gap-4">
         {/* vaned Root Daemon Status Card */}
         <div className="surface-card flex flex-col gap-2.5 p-4">

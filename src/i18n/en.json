@@ -221,8 +221,5 @@
   "shortcut.kbdBrightness": "Keyboard Brightness",
   "shortcut.auraMode": "Aura RGB Effect",
   "shortcut.touchpad": "Toggle Touchpad",
-  "shortcut.micMute": "Toggle Microphone",
-
-  "banner.udevPrompt": "Write permissions missing on some sysfs paths — repair with one click.",
-  "banner.udevAction": "Repair Permissions"
+  "shortcut.micMute": "Toggle Microphone"
 }
