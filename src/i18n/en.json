@@ -114,6 +114,7 @@
   "fans.presetAggressive": "Preset 3: Aggressive",
   "fans.cpuCurve": "CPU Fan Curve",
   "fans.gpuCurve": "GPU Fan Curve",
+  "fans.midCurve": "Mid / System Fan Curve",
   "fans.statusActive": "Active Curve: {name}",
   "fans.statusAuto": "BIOS Auto",
   "fans.modified": "Modified",
@@ -220,6 +221,7 @@
   "shortcut.kbdBrightness": "Keyboard Brightness",
   "shortcut.auraMode": "Aura RGB Effect",
   "shortcut.touchpad": "Toggle Touchpad",
+  "shortcut.micMute": "Toggle Microphone",
 
   "banner.udevPrompt": "Write permissions missing on some sysfs paths — repair with one click.",
   "banner.udevAction": "Repair Permissions"

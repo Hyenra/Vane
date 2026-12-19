@@ -140,14 +140,10 @@ pub fn read_gpu_names_and_drivers() -> (Option<String>, Option<String>, Option<S
                     dgpu_name = extract_bracket_gpu_name(line).or_else(|| Some("NVIDIA GPU".into()));
                 } else if low.contains("[1002:") || low.contains("amd") || low.contains("radeon") {
                     let base = extract_bracket_gpu_name(line).unwrap_or_else(|| "AMD Radeon".into());
-                    igpu_name = Some(if base.contains("iGPU") {
-                        base
-                    } else {
-                        format!("{base} (iGPU)")
-                    });
+                    igpu_name = Some(base.replace(" (iGPU)", "").trim().to_string());
                 } else if low.contains("[8086:") || low.contains("intel") {
                     let base = extract_bracket_gpu_name(line).unwrap_or_else(|| "Intel Graphics".into());
-                    igpu_name = Some(format!("{base} (iGPU)"));
+                    igpu_name = Some(base.replace(" (iGPU)", "").trim().to_string());
                 }
             }
         }

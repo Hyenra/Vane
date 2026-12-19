@@ -114,6 +114,7 @@
   "fans.presetAggressive": "Ön Ayar 3: Agresif",
   "fans.cpuCurve": "CPU Fan Eğrisi",
   "fans.gpuCurve": "GPU Fan Eğrisi",
+  "fans.midCurve": "Mid / Sistem Fan Eğrisi",
   "fans.statusActive": "Aktif Eğri: {name}",
   "fans.statusAuto": "BIOS Otomatik",
   "fans.modified": "Düzenlendi",
@@ -220,6 +221,7 @@
   "shortcut.kbdBrightness": "Klavye Parlaklığı",
   "shortcut.auraMode": "Aura RGB Efekti",
   "shortcut.touchpad": "Touchpad Aç / Kapat",
+  "shortcut.micMute": "Mikrofon Sustur",
 
   "banner.udevPrompt": "Bazı donanım kontrolleri için yazma izni eksik — tek tıkla onarabilirsin.",
   "banner.udevAction": "İzinleri Onar"

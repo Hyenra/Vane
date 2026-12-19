@@ -52,6 +52,7 @@ export interface HardwareCapabilities {
   profileControl: boolean;
   fanCurveCpu: boolean;
   fanCurveGpu: boolean;
+  fanCurveMid?: boolean;
   batteryLimit: boolean;
   kbdBacklight: boolean;
   kbdRgb: boolean;
@@ -116,6 +117,7 @@ export interface ProfileFanCurveRecord {
   label?: string | null;
   cpu: FanPoint[];
   gpu: FanPoint[];
+  mid?: FanPoint[];
 }
 
 export type ThemeId = "auto" | "tuf" | "rog" | "cosmic" | "obsidian" | "daylight";
@@ -196,10 +198,13 @@ export interface PowerLimitsState {
 export interface FanCurveState {
   supportedCpu: boolean;
   supportedGpu: boolean;
+  supportedMid?: boolean;
   cpuEnabled: boolean;
   gpuEnabled: boolean;
+  midEnabled?: boolean;
   cpuPoints: FanPoint[];
   gpuPoints: FanPoint[];
+  midPoints?: FanPoint[];
 }
 
 export interface TelemetrySnapshot {
@@ -208,6 +213,7 @@ export interface TelemetrySnapshot {
   gpuSource: "dgpu" | "igpu" | "sleeping" | "disabled";
   cpuFanRpm: number;
   gpuFanRpm: number;
+  midFanRpm?: number | null;
   batteryPercent: number | null;
   batteryStatus: string;
   batteryHealth: number | null;

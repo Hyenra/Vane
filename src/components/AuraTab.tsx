@@ -103,8 +103,8 @@ export const AuraTab: React.FC<AuraTabProps> = ({
         </div>
       )}
 
-      {/* 2. Brightness, Speed & Color Palette (natural compact height, zero vertical stretch) */}
-      <div className="grid grid-cols-2 items-start gap-3.5">
+      {/* 2. Brightness, Speed & Color Palette (adapts to single-color vs RGB keyboards) */}
+      <div className={`grid items-start gap-3.5 ${keyboard.rgbSupported ? "grid-cols-2" : "grid-cols-1"}`}>
         <div className="surface-card flex flex-col gap-4 p-4">
           {/* Brightness */}
           <div>

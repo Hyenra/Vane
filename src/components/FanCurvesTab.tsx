@@ -11,7 +11,8 @@ interface FanCurvesTabProps {
     profile: string,
     label: string | null,
     cpuPoints: FanPoint[] | null,
-    gpuPoints: FanPoint[] | null
+    gpuPoints: FanPoint[] | null,
+    midPoints: FanPoint[] | null
   ) => void;
   onResetFans: (profile: string) => void;
   onApplyPowerLimits: (limits: {
@@ -112,6 +113,7 @@ export const FanCurvesTab: React.FC<FanCurvesTabProps> = ({
   const [editProfile, setEditProfile] = useState<ProfileId>(profile);
   const [cpuPts, setCpuPts] = useState<FanPoint[]>(fallbackCurveForProfile(profile).cpu);
   const [gpuPts, setGpuPts] = useState<FanPoint[]>(fallbackCurveForProfile(profile).gpu);
+  const [midPts, setMidPts] = useState<FanPoint[]>(fallbackCurveForProfile(profile).cpu);
   const [selectedPresetLabel, setSelectedPresetLabel] = useState<string | null>(null);
   const [manuallyModified, setManuallyModified] = useState(false);
 
@@ -123,18 +125,42 @@ export const FanCurvesTab: React.FC<FanCurvesTabProps> = ({
 
   useEffect(() => {
     const saved = config.savedFanCurves[editProfile];
-    if (saved && saved.cpu.length === 8 && saved.gpu.length === 8) {
+    const hasBiosCpu =
+      editProfile === profile &&
+      fanCurves.supportedCpu &&
+      fanCurves.cpuPoints.length === 8 &&
+      fanCurves.cpuPoints.some((p) => p.pct > 0);
+    const hasBiosGpu =
+      editProfile === profile &&
+      fanCurves.supportedGpu &&
+      fanCurves.gpuPoints.length === 8 &&
+      fanCurves.gpuPoints.some((p) => p.pct > 0);
+    const hasBiosMid =
+      editProfile === profile &&
+      Boolean(fanCurves.supportedMid) &&
+      (fanCurves.midPoints?.length ?? 0) === 8 &&
+      Boolean(fanCurves.midPoints?.some((p) => p.pct > 0));
+
+    if (saved && saved.enabled && saved.cpu.length === 8 && saved.gpu.length === 8) {
       setCpuPts(saved.cpu.map((p) => ({ ...p })));
       setGpuPts(saved.gpu.map((p) => ({ ...p })));
+      setMidPts(
+        saved.mid && saved.mid.length === 8
+          ? saved.mid.map((p) => ({ ...p }))
+          : saved.cpu.map((p) => ({ ...p }))
+      );
       setSelectedPresetLabel(saved.label ?? null);
     } else {
       const def = fallbackCurveForProfile(editProfile);
-      setCpuPts(def.cpu.map((p) => ({ ...p })));
-      setGpuPts(def.gpu.map((p) => ({ ...p })));
+      setCpuPts((hasBiosCpu ? fanCurves.cpuPoints : def.cpu).map((p) => ({ ...p })));
+      setGpuPts((hasBiosGpu ? fanCurves.gpuPoints : def.gpu).map((p) => ({ ...p })));
+      setMidPts(
+        (hasBiosMid && fanCurves.midPoints ? fanCurves.midPoints : def.cpu).map((p) => ({ ...p }))
+      );
       setSelectedPresetLabel(null);
     }
     setManuallyModified(false);
-  }, [editProfile, config.savedFanCurves]);
+  }, [editProfile, profile, config.savedFanCurves, fanCurves]);
 
   useEffect(() => {
     if (powerLimits.pl1Spl) setPl1(powerLimits.pl1Spl.current);
@@ -154,8 +180,21 @@ export const FanCurvesTab: React.FC<FanCurvesTabProps> = ({
 
   const savedRec = config.savedFanCurves[editProfile];
   const isCurveActive =
-    (editProfile === profile && (fanCurves.cpuEnabled || fanCurves.gpuEnabled)) ||
+    (editProfile === profile &&
+      (fanCurves.cpuEnabled || fanCurves.gpuEnabled || Boolean(fanCurves.midEnabled))) ||
     Boolean(savedRec?.enabled);
+
+  const fanChannelCount =
+    (fanCurves.supportedCpu ? 1 : 0) +
+    (fanCurves.supportedGpu ? 1 : 0) +
+    (fanCurves.supportedMid ? 1 : 0);
+
+  const fanGridClass =
+    fanChannelCount >= 3
+      ? "grid-cols-1 lg:grid-cols-3"
+      : fanChannelCount === 2
+        ? "grid-cols-2"
+        : "grid-cols-1";
 
   const activeCurveName = selectedPresetLabel || savedRec?.label || t(`profile.${editProfile}`);
 
@@ -206,6 +245,7 @@ export const FanCurvesTab: React.FC<FanCurvesTabProps> = ({
                 onClick={() => {
                   setCpuPts(FAN_PRESETS[pid].cpu.map((p) => ({ ...p })));
                   setGpuPts(FAN_PRESETS[pid].gpu.map((p) => ({ ...p })));
+                  setMidPts(FAN_PRESETS[pid].cpu.map((p) => ({ ...p })));
                   setSelectedPresetLabel(presetTitle);
                   setManuallyModified(false);
                 }}
@@ -267,7 +307,8 @@ export const FanCurvesTab: React.FC<FanCurvesTabProps> = ({
                 editProfile,
                 activeCurveName,
                 fanCurves.supportedCpu ? cpuPts : null,
-                fanCurves.supportedGpu ? gpuPts : null
+                fanCurves.supportedGpu ? gpuPts : null,
+                fanCurves.supportedMid ? midPts : null
               );
               setManuallyModified(false);
             }}
@@ -285,8 +326,8 @@ export const FanCurvesTab: React.FC<FanCurvesTabProps> = ({
         </div>
       </div>
 
-      {/* Wide Side-by-Side CPU & GPU 8-Point SVG Fan Curve Editors (flex-1 fills maximized height) */}
-      {!fanCurves.supportedCpu && !fanCurves.supportedGpu ? (
+      {/* Dynamic 1 / 2 / 3 Fan 8-Point SVG Fan Curve Editors */}
+      {fanChannelCount === 0 ? (
         <div
           className="surface-card flex flex-1 items-center justify-center gap-2.5 p-6 text-[12.5px]"
           style={{ color: "var(--text-secondary)" }}
@@ -295,7 +336,7 @@ export const FanCurvesTab: React.FC<FanCurvesTabProps> = ({
           <span>{t("fans.unsupported")}</span>
         </div>
       ) : (
-        <div className="grid min-h-[260px] flex-1 grid-cols-2 gap-3.5">
+        <div className={`grid min-h-[260px] flex-1 ${fanGridClass} gap-3.5`}>
           {fanCurves.supportedCpu && (
             <FanCurveGraph
               title={t("fans.cpuCurve")}
@@ -324,6 +365,21 @@ export const FanCurvesTab: React.FC<FanCurvesTabProps> = ({
               highlighted={focusTarget === "gpu"}
               onChange={(next) => {
                 setGpuPts(next);
+                setManuallyModified(true);
+              }}
+            />
+          )}
+          {fanCurves.supportedMid && (
+            <FanCurveGraph
+              title={t("fans.midCurve")}
+              points={midPts}
+              liveTemp={telemetry.cpuTemp}
+              liveRpm={telemetry.midFanRpm ?? 0}
+              enabled={isCurveActive && !manuallyModified}
+              isAutoReference={!isCurveActive && !manuallyModified && !selectedPresetLabel}
+              statusLabel={graphBadgeText}
+              onChange={(next) => {
+                setMidPts(next);
                 setManuallyModified(true);
               }}
             />

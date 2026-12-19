@@ -122,6 +122,11 @@ fn apply_saved_curve_via_daemon(cfg: &AppConfig, profile: &str) {
                 profile: profile.to_string(),
                 cpu_points: Some(rec.cpu.clone()),
                 gpu_points: Some(rec.gpu.clone()),
+                mid_points: if rec.mid.len() == 8 {
+                    Some(rec.mid.clone())
+                } else {
+                    None
+                },
             });
         } else {
             let _ = send_request(&DaemonRequest::ResetFanCurve);
@@ -503,6 +508,7 @@ async fn cmd_apply_fan_curves(
     label: Option<String>,
     cpu_points: Option<Vec<FanPoint>>,
     gpu_points: Option<Vec<FanPoint>>,
+    mid_points: Option<Vec<FanPoint>>,
     state: State<'_, AppState>,
 ) -> Result<FanCurveState, String> {
     let prof_req = profile.clone();
@@ -511,6 +517,7 @@ async fn cmd_apply_fan_curves(
             profile: prof_req,
             cpu_points,
             gpu_points,
+            mid_points,
         }) {
             Ok(DaemonResponse::FanCurve(fc)) => Ok(fc),
             Ok(_) => Err("Unexpected daemon response".to_string()),
@@ -529,6 +536,7 @@ async fn cmd_apply_fan_curves(
             label,
             cpu: result.cpu_points.clone(),
             gpu: result.gpu_points.clone(),
+            mid: result.mid_points.clone(),
         },
     );
     let _ = save_config(&cfg);
@@ -555,8 +563,9 @@ async fn cmd_reset_fan_curves(
         ProfileFanCurveRecord {
             enabled: false,
             label: None,
-            cpu: def_cpu,
+            cpu: def_cpu.clone(),
             gpu: def_gpu,
+            mid: def_cpu,
         },
     );
     if profile == "manual" {

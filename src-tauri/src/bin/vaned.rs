@@ -113,6 +113,7 @@ fn handle_request(
             profile,
             cpu_points,
             gpu_points,
+            mid_points,
         } => {
             let hw_target = if profile == "manual" {
                 "performance"
@@ -124,7 +125,11 @@ fn handle_request(
                     return DaemonResponse::Error(e);
                 }
             }
-            match apply_fan_curves(cpu_points.as_deref(), gpu_points.as_deref()) {
+            match apply_fan_curves(
+                cpu_points.as_deref(),
+                gpu_points.as_deref(),
+                mid_points.as_deref(),
+            ) {
                 Ok(fc) => DaemonResponse::FanCurve(fc),
                 Err(e) => DaemonResponse::Error(e),
             }

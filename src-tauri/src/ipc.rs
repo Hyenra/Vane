@@ -46,6 +46,8 @@ pub enum DaemonRequest {
         profile: String,
         cpu_points: Option<Vec<FanPoint>>,
         gpu_points: Option<Vec<FanPoint>>,
+        #[serde(default)]
+        mid_points: Option<Vec<FanPoint>>,
     },
     ResetFanCurve,
     SetPowerLimits {

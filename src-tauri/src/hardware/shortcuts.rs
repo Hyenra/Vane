@@ -54,10 +54,15 @@ pub fn get_shortcut_profile(series: &str, executable_path: &str) -> ShortcutProf
                     keys: "Fn + F10".into(),
                     keycode: "XF86TouchpadToggle".into(),
                 },
+                ShortcutEntry {
+                    action_key: "shortcut.micMute".into(),
+                    keys: "M3 / Mic Key".into(),
+                    keycode: "KEY_MICMUTE / KEY_F20".into(),
+                },
             ],
         ),
         "rog" => (
-            "ASUS ROG Series",
+            "ASUS ROG (Strix / Scar / Zephyrus / Flow)",
             vec![
                 ShortcutEntry {
                     action_key: "shortcut.openApp".into(),
@@ -84,15 +89,20 @@ pub fn get_shortcut_profile(series: &str, executable_path: &str) -> ShortcutProf
                     keys: "Fn + F10".into(),
                     keycode: "XF86TouchpadToggle".into(),
                 },
+                ShortcutEntry {
+                    action_key: "shortcut.micMute".into(),
+                    keys: "M3 / Mic Key".into(),
+                    keycode: "KEY_MICMUTE / KEY_F20".into(),
+                },
             ],
         ),
-        "zenbook" => (
+        "zenbook" | "vivobook" => (
             "ASUS Zenbook / Vivobook",
             vec![
                 ShortcutEntry {
                     action_key: "shortcut.openApp".into(),
                     keys: "MyASUS Key".into(),
-                    keycode: "XF86Launch1".into(),
+                    keycode: "XF86Launch1 / KEY_PROG1".into(),
                 },
                 ShortcutEntry {
                     action_key: "shortcut.fanProfile".into(),
@@ -102,12 +112,17 @@ pub fn get_shortcut_profile(series: &str, executable_path: &str) -> ShortcutProf
                 ShortcutEntry {
                     action_key: "shortcut.kbdBrightness".into(),
                     keys: "Fn + F7".into(),
-                    keycode: "XF86KbdBrightnessUp/Down".into(),
+                    keycode: "KEY_KBDILLUMTOGGLE".into(),
                 },
                 ShortcutEntry {
                     action_key: "shortcut.touchpad".into(),
                     keys: "Fn + F6".into(),
                     keycode: "XF86TouchpadToggle".into(),
+                },
+                ShortcutEntry {
+                    action_key: "shortcut.micMute".into(),
+                    keys: "Fn + F9".into(),
+                    keycode: "KEY_MICMUTE / KEY_F20".into(),
                 },
             ],
         ),

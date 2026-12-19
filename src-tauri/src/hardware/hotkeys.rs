@@ -10,15 +10,20 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const EV_KEY: u16 = 1;
-const KEY_PROG1: u16 = 148;
-const KEY_PROG2: u16 = 149;
-const KEY_BOOKMARKS: u16 = 156;
-const KEY_PROG3: u16 = 202; // Armoury Crate on TUF
-const KEY_PROG4: u16 = 203; // Aura cycle on TUF/ROG
-const KEY_KBDILLUMDOWN: u16 = 229;
-const KEY_KBDILLUMUP: u16 = 230;
-const KEY_FN_F5: u16 = 470; // Fan / Performance profile on TUF/ROG
-const KEY_FN_F: u16 = 482;  // Fan profile on Zenbook
+// Linux asus-wmi.c & hid-asus.c standard keycodes across TUF, ROG, Zephyrus, Flow, Zenbook, Vivobook
+const KEY_PROG1: u16 = 148;          // ROG / MyASUS / M4
+const KEY_PROG2: u16 = 149;          // ASUS Secondary Launch
+const KEY_BOOKMARKS: u16 = 156;      // XF86Launch1
+const KEY_F20: u16 = 190;            // Mic Mute (standard Linux keycode)
+const KEY_PROG3: u16 = 202;          // Armoury Crate on TUF / ROG
+const KEY_PROG4: u16 = 203;          // Aura cycle on TUF / ROG
+const KEY_KBDILLUMTOGGLE: u16 = 228; // Keyboard backlight toggle (Zenbook / Vivobook)
+const KEY_KBDILLUMDOWN: u16 = 229;   // Keyboard brightness down
+const KEY_KBDILLUMUP: u16 = 230;     // Keyboard brightness up
+const KEY_MICMUTE: u16 = 248;        // Mic Mute (hid-asus / newer kernels)
+const KEY_FN_F5: u16 = 470;          // Fan / Performance profile on TUF / ROG
+const KEY_FN_F: u16 = 482;           // Fan profile on Zenbook / Vivobook
+const KEY_TOUCHPAD_TOGGLE: u16 = 530;// Touchpad toggle (Fn+F10 / Fn+F6)
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -47,15 +52,18 @@ pub struct HotkeyEventPayload {
 
 fn key_code_label(code: u16) -> String {
     match code {
-        KEY_PROG1 => "KEY_PROG1 (ROG / M4)".into(),
-        KEY_PROG2 => "KEY_PROG2".into(),
+        KEY_PROG1 => "KEY_PROG1 (ROG / MyASUS / M4)".into(),
+        KEY_PROG2 => "KEY_PROG2 (Launch)".into(),
         KEY_BOOKMARKS => "XF86Launch1".into(),
+        KEY_F20 | KEY_MICMUTE => "KEY_MICMUTE (Mic Mute)".into(),
         KEY_PROG3 => "KEY_PROG3 (Armoury Crate)".into(),
         KEY_PROG4 => "KEY_PROG4 (Aura)".into(),
-        KEY_KBDILLUMDOWN => "KEY_KBDILLUMDOWN (Fn+↓)".into(),
-        KEY_KBDILLUMUP => "KEY_KBDILLUMUP (Fn+↑)".into(),
+        KEY_KBDILLUMTOGGLE => "KEY_KBDILLUMTOGGLE (Kbd Light)".into(),
+        KEY_KBDILLUMDOWN => "KEY_KBDILLUMDOWN (Kbd -)".into(),
+        KEY_KBDILLUMUP => "KEY_KBDILLUMUP (Kbd +)".into(),
         KEY_FN_F5 => "KEY_FN_F5 (Fn+F5)".into(),
         KEY_FN_F => "KEY_FN_F (Fn+F)".into(),
+        KEY_TOUCHPAD_TOGGLE => "KEY_TOUCHPAD_TOGGLE".into(),
         other => format!("KEY_{other}"),
     }
 }
@@ -88,7 +96,9 @@ pub fn find_all_asus_input_devices() -> Vec<(String, String)> {
             || lower.contains("asus-nb-wmi")
             || lower.contains("n-key device")
             || lower.contains("ite5570")
+            || lower.contains("hid-asus")
             || lower.contains("asus keyboard")
+            || lower.contains("asus rog")
             || lower.contains("at translated set 2 keyboard");
 
         if is_target_dev {
@@ -193,7 +203,7 @@ fn spawn_single_device_reader(
                     KEY_PROG4 => {
                         broadcast(DaemonEvent::AuraModeCycleRequested);
                     }
-                    KEY_KBDILLUMDOWN | KEY_KBDILLUMUP => {
+                    KEY_KBDILLUMDOWN | KEY_KBDILLUMUP | KEY_KBDILLUMTOGGLE => {
                         std::thread::sleep(Duration::from_millis(70));
                         if let Some(b) =
                             read_trimmed(Path::new("/sys/class/leds/asus::kbd_backlight/brightness"))

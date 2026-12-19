@@ -12,6 +12,8 @@ pub struct TelemetrySnapshot {
     pub gpu_source: String, // "dgpu" | "igpu" | "sleeping" | "disabled"
     pub cpu_fan_rpm: u32,
     pub gpu_fan_rpm: u32,
+    #[serde(default)]
+    pub mid_fan_rpm: Option<u32>,
     pub battery_percent: Option<u8>,
     pub battery_status: String,
     pub battery_health: Option<f32>,
@@ -89,7 +91,7 @@ fn read_gpu_temp() -> (Option<f32>, String) {
     }
 }
 
-fn read_fan_rpms() -> (u32, u32) {
+fn read_fan_rpms() -> (u32, u32, Option<u32>) {
     if let Some(hw) = find_hwmon_by_name("asus") {
         let cpu_rpm = read_trimmed(&hw.join("fan1_input"))
             .and_then(|s| s.parse::<u32>().ok())
@@ -97,9 +99,15 @@ fn read_fan_rpms() -> (u32, u32) {
         let gpu_rpm = read_trimmed(&hw.join("fan2_input"))
             .and_then(|s| s.parse::<u32>().ok())
             .unwrap_or(0);
-        return (cpu_rpm, gpu_rpm);
+        let mid_path = hw.join("fan3_input");
+        let mid_rpm = if mid_path.exists() {
+            read_trimmed(&mid_path).and_then(|s| s.parse::<u32>().ok())
+        } else {
+            None
+        };
+        return (cpu_rpm, gpu_rpm, mid_rpm);
     }
-    (0, 0)
+    (0, 0, None)
 }
 
 pub fn is_on_ac() -> bool {
@@ -178,7 +186,7 @@ fn read_power_info() -> (Option<u8>, String, Option<f32>, Option<f32>, bool, Opt
 pub fn read_telemetry() -> TelemetrySnapshot {
     let cpu_temp = read_cpu_temp();
     let (gpu_temp, gpu_source) = read_gpu_temp();
-    let (cpu_fan_rpm, gpu_fan_rpm) = read_fan_rpms();
+    let (cpu_fan_rpm, gpu_fan_rpm, mid_fan_rpm) = read_fan_rpms();
     let (battery_percent, battery_status, battery_health, battery_voltage_v, on_ac, power_watts) =
         read_power_info();
 
@@ -188,6 +196,7 @@ pub fn read_telemetry() -> TelemetrySnapshot {
         gpu_source,
         cpu_fan_rpm,
         gpu_fan_rpm,
+        mid_fan_rpm,
         battery_percent,
         battery_status,
         battery_health,

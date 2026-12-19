@@ -357,7 +357,8 @@ export const App: React.FC = () => {
     profile: string,
     label: string | null,
     cpuPoints: FanPoint[] | null,
-    gpuPoints: FanPoint[] | null
+    gpuPoints: FanPoint[] | null,
+    midPoints: FanPoint[] | null
   ) => {
     try {
       const fanCurves = await invoke<FanCurveState>("cmd_apply_fan_curves", {
@@ -365,6 +366,7 @@ export const App: React.FC = () => {
         label,
         cpuPoints,
         gpuPoints,
+        midPoints,
       });
       const fresh = await invoke<SystemBootstrap>("get_system_bootstrap");
       setData({ ...fresh, fanCurves });

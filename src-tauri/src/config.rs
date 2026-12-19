@@ -12,6 +12,8 @@ pub struct ProfileFanCurveRecord {
     pub label: Option<String>,
     pub cpu: Vec<FanPoint>,
     pub gpu: Vec<FanPoint>,
+    #[serde(default)]
+    pub mid: Vec<FanPoint>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -69,8 +71,9 @@ impl Default for AppConfig {
                 ProfileFanCurveRecord {
                     enabled: false,
                     label: None,
-                    cpu,
+                    cpu: cpu.clone(),
                     gpu,
+                    mid: cpu,
                 },
             );
         }
@@ -119,8 +122,9 @@ pub fn load_config() -> AppConfig {
                     ProfileFanCurveRecord {
                         enabled: false,
                         label: None,
-                        cpu: def_cpu,
+                        cpu: def_cpu.clone(),
                         gpu: def_gpu,
+                        mid: def_cpu,
                     }
                 });
             }

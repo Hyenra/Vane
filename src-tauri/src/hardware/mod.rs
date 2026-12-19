@@ -21,6 +21,8 @@ pub struct HardwareCapabilities {
     pub profile_control: bool,
     pub fan_curve_cpu: bool,
     pub fan_curve_gpu: bool,
+    #[serde(default)]
+    pub fan_curve_mid: bool,
     pub battery_limit: bool,
     pub kbd_backlight: bool,
     pub kbd_rgb: bool,
@@ -85,6 +87,7 @@ pub fn detect_capabilities() -> HardwareCapabilities {
             || Path::new("/sys/devices/platform/asus-nb-wmi/throttle_thermal_policy").exists(),
         fan_curve_cpu: fan_caps.0,
         fan_curve_gpu: fan_caps.1,
+        fan_curve_mid: fan_caps.2,
         battery_limit: battery::find_threshold_path().is_some(),
         kbd_backlight: Path::new("/sys/class/leds/asus::kbd_backlight/brightness").exists(),
         kbd_rgb: Path::new("/sys/class/leds/asus::kbd_backlight/kbd_rgb_mode").exists(),

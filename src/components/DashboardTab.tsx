@@ -131,7 +131,15 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
 
   const cpuPct = telemetry.cpuTemp !== null ? telemetry.cpuTemp : 0;
   const gpuPct = telemetry.gpuTemp !== null ? telemetry.gpuTemp : 0;
-  const maxFanRpm = Math.max(telemetry.cpuFanRpm, telemetry.gpuFanRpm);
+  const maxFanRpm = Math.max(
+    telemetry.cpuFanRpm,
+    telemetry.gpuFanRpm,
+    telemetry.midFanRpm ?? 0
+  );
+  const fanSubText =
+    telemetry.midFanRpm !== undefined && telemetry.midFanRpm !== null
+      ? `CPU ${telemetry.cpuFanRpm} · GPU ${telemetry.gpuFanRpm} · MID ${telemetry.midFanRpm}`
+      : `CPU ${telemetry.cpuFanRpm} · GPU ${telemetry.gpuFanRpm}`;
   const fanPct = Math.min(100, (maxFanRpm / 6000) * 100);
   const batPct = telemetry.batteryPercent ?? 0;
 
@@ -209,7 +217,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         <CircularGauge
           label={t("gauge.fans")}
           valueText={`${maxFanRpm}`}
-          subText={`CPU ${telemetry.cpuFanRpm} · GPU ${telemetry.gpuFanRpm}`}
+          subText={fanSubText}
           percent={fanPct}
           tone="accent"
           icon={<Fan size={14} strokeWidth={1.75} />}
@@ -313,7 +321,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                     disabled={isDisabled}
                     title={t(`gpu.${m}Desc`)}
                     onClick={() => triggerGpuMode(m)}
-                    className={`flex flex-col items-center justify-between gap-1 rounded-xl px-2 py-2.5 text-center transition-colors ${
+                    className={`flex flex-col items-center justify-start gap-1 rounded-xl px-2 py-2.5 text-center transition-colors ${
                       isDisabled ? "cursor-wait opacity-75" : "cursor-pointer"
                     }`}
                     style={{
@@ -339,7 +347,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                       <span>{t(`gpu.${m}`)}</span>
                     </span>
                     <span
-                      className="line-clamp-2 text-[9.5px] leading-tight"
+                      className="line-clamp-2 min-h-[24px] text-[9.5px] leading-tight"
                       style={{
                         color: isCurrent
                           ? "var(--accent-fg)"
@@ -351,16 +359,21 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                     >
                       {t(`gpu.${m}Short`)}
                     </span>
-                    {isCurrent && (
-                      <span className="mt-0.5 rounded-full px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide" style={{ backgroundColor: "rgba(0,0,0,0.16)" }}>
-                        {t("gpu.badgeActive")}
-                      </span>
-                    )}
-                    {isPending && !isCurrent && (
-                      <span className="mt-0.5 text-[9px] font-semibold">
-                        {t("gpu.badgePending")}
-                      </span>
-                    )}
+                    <div className="flex h-5 items-center justify-center">
+                      {isCurrent && (
+                        <span
+                          className="rounded-full px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide"
+                          style={{ backgroundColor: "rgba(0,0,0,0.16)" }}
+                        >
+                          {t("gpu.badgeActive")}
+                        </span>
+                      )}
+                      {isPending && !isCurrent && (
+                        <span className="text-[9px] font-semibold">
+                          {t("gpu.badgePending")}
+                        </span>
+                      )}
+                    </div>
                   </button>
                 );
               })}
