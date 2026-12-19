@@ -32,6 +32,8 @@ Controls are discovered dynamically from Linux `sysfs` / `hwmon` / `drm` — uns
 - **Hardware Hotkeys:** Armoury Crate / ROG key (toggle window), `Fn + F5` / `Fn + F` (cycle profile), `Fn + F4` (cycle Aura), and `Fn + ↑/↓` (sync brightness).
 - **Themes & Localization:** 5 themes (*Amber Carbon*, *Crimson Graphite*, *Deep Teal*, *Midnight Silver*, *Studio Light*) + Auto, 3 background styles, and instant Turkish / English switching.
 
+> **Linux / Wayland Note (Eco & Optimized GPU Modes):** Wayland compositors and sessions (`cosmic-comp`, `Xwayland`, etc.) often hold open handles on `/dev/nvidia*` or `/dev/dri/renderD*` throughout a desktop session. To prevent NVIDIA kernel lockups (`NVRM: Attempting to remove device ... with non-zero usage count!`), Vane only performs live `dgpu_disable=1` hot-removal when the dGPU is completely idle; if any process holds the dGPU, Vane safely queues the mode into `/var/lib/vane/boot-gpu-mode` and applies it cleanly at next boot (`Before=display-manager.service`).
+
 ---
 
 ## Dependencies
