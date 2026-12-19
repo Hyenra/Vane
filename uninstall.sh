@@ -21,6 +21,7 @@ rm -f \
   /usr/bin/vane \
   /usr/bin/vane-osd \
   /run/vaned.sock \
+  /run/vaned-gpu-pending.json \
   /etc/systemd/system/vaned.service \
   /etc/systemd/system/vane-permissions.service \
   /usr/local/libexec/vane-apply-permissions.sh \
@@ -34,6 +35,9 @@ rm -f \
   /usr/share/icons/hicolor/256x256/apps/io.github.hyenra.vane.png \
   /usr/share/icons/hicolor/scalable/apps/vane.svg \
   /usr/share/icons/hicolor/scalable/apps/io.github.hyenra.vane.svg
+
+rm -rf /var/lib/vane
+rm -f /run/vaned*
 
 systemctl daemon-reload
 gtk-update-icon-cache -f -t /usr/share/icons/hicolor 2>/dev/null || true

@@ -805,7 +805,7 @@ export const App: React.FC = () => {
                 color: "var(--text-muted)",
               }}
             >
-              v1.2
+              v1.2.0
             </span>
           </div>
         </footer>
