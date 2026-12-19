@@ -54,7 +54,8 @@ echo "==> Installing systemd service /etc/systemd/system/vaned.service..."
 cat > /etc/systemd/system/vaned.service << 'EOF'
 [Unit]
 Description=Vane ASUS Hardware Control Daemon
-After=multi-user.target
+Before=display-manager.service
+After=local-fs.target systemd-udev-settle.service
 
 [Service]
 Type=simple

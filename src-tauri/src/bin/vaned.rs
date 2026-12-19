@@ -12,7 +12,8 @@ use vane_lib::hardware::fan_curve::{
     apply_fan_curves, read_fan_curves, reset_fan_curves_to_factory,
 };
 use vane_lib::hardware::gpu::{
-    cancel_pending_gpu_mode, read_gpu_state, set_gpu_mode, set_panel_overdrive,
+    apply_boot_gpu_mode_on_startup, cancel_pending_gpu_mode, read_gpu_state, set_gpu_mode,
+    set_panel_overdrive,
 };
 use vane_lib::hardware::hotkeys::{
     probe_hotkey_status, spawn_daemon_hotkey_listeners, HotkeyListenerStatus,
@@ -235,6 +236,9 @@ fn handle_client(
 }
 
 fn main() {
+    // Apply any queued boot-time GPU mode (Eco/Standard) before display-manager starts
+    apply_boot_gpu_mode_on_startup();
+
     let sock_path = Path::new(SOCKET_PATH);
     if sock_path.exists() {
         let _ = fs::remove_file(sock_path);

@@ -203,7 +203,16 @@ export const App: React.FC = () => {
     try {
       const gpu = await invoke<GpuState>("cmd_set_gpu_mode", { mode });
       setData((prev) => (prev ? { ...prev, gpu } : prev));
-      notify(t("gpu.applied", { mode: t(`gpu.${mode}`) }));
+      if (gpu.pendingReboot && gpu.pendingMode) {
+        notify(
+          t("gpu.rebootSummary", {
+            current: t(`gpu.${gpu.currentMode}`),
+            pending: t(`gpu.${gpu.pendingMode}`),
+          })
+        );
+      } else {
+        notify(t("gpu.applied", { mode: t(`gpu.${gpu.currentMode}`) }));
+      }
     } catch (err) {
       notifyError(err);
       // Re-sync GPU state from daemon so UI never drifts out of sync after an error
