@@ -26,6 +26,7 @@ use vane_lib::hardware::power_limits::{
 };
 use vane_lib::hardware::profiles::{get_active_profile, set_active_profile};
 use vane_lib::hardware::sensors::read_telemetry;
+use vane_lib::hardware::system_info::read_system_info;
 use vane_lib::hardware::detect_capabilities;
 use vane_lib::ipc::{DaemonEvent, DaemonRequest, DaemonResponse, HardwareSnapshot, SOCKET_PATH};
 
@@ -73,6 +74,12 @@ fn handle_request(
             DaemonResponse::HardwareSnapshot(snap)
         }
         DaemonRequest::GetTelemetry => DaemonResponse::Telemetry(read_telemetry()),
+        DaemonRequest::GetGpuState => DaemonResponse::Gpu {
+            state: read_gpu_state(false),
+            optimized: false,
+        },
+        DaemonRequest::GetSystemInfo => DaemonResponse::SystemInfo(read_system_info()),
+        DaemonRequest::GetPowerLimits => DaemonResponse::PowerLimits(read_power_limits()),
         DaemonRequest::GetHotkeyStatus => {
             DaemonResponse::HotkeyStatus(hk_status.lock().unwrap().clone())
         }

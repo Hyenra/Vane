@@ -435,6 +435,9 @@ export const App: React.FC = () => {
       const raw = String(err);
       if (raw.includes("ERR_DAEMON_OFFLINE")) {
         notify(t("daemon.offline"), "error");
+      } else if (raw.includes("ERR_GPU_BUSY:")) {
+        const procs = raw.split("ERR_GPU_BUSY:")[1]?.trim() || "";
+        notify(procs ? t("gpu.errBusyProc", { procs }) : t("gpu.errBusy"), "error");
       } else if (raw.includes("ERR_GPU_BUSY")) {
         notify(t("gpu.errBusy"), "error");
       } else if (raw.includes("ERR_GPU_PENDING_MUX")) {

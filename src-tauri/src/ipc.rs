@@ -5,6 +5,7 @@ use crate::hardware::hotkeys::{HotkeyEventPayload, HotkeyListenerStatus};
 use crate::hardware::keyboard::KeyboardState;
 use crate::hardware::power_limits::PowerLimitsState;
 use crate::hardware::sensors::TelemetrySnapshot;
+use crate::hardware::system_info::SystemInfoSnapshot;
 use crate::hardware::HardwareCapabilities;
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +26,9 @@ pub enum DaemonRequest {
         kbd_state: [bool; 4],
     },
     GetTelemetry,
+    GetGpuState,
+    GetSystemInfo,
+    GetPowerLimits,
     GetHotkeyStatus,
     SetProfile {
         profile: String,
@@ -112,6 +116,7 @@ pub enum DaemonResponse {
     },
     FanCurve(FanCurveState),
     PowerLimits(PowerLimitsState),
+    SystemInfo(SystemInfoSnapshot),
     HardwareSnapshot(HardwareSnapshot),
     Error(String),
 }

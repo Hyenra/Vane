@@ -50,6 +50,7 @@
   "gpu.cancelPending": "Cancel Change",
   "gpu.pendingCancelled": "Pending GPU change cancelled",
   "gpu.errBusy": "Dedicated GPU is currently in use by an application and cannot switch to Eco mode. Close GPU apps and try again.",
+  "gpu.errBusyProc": "Dedicated GPU is currently in use by {procs} and cannot switch to Eco mode. Blocked to prevent system lockup.",
   "gpu.errPendingMux": "Cancel the pending MUX change or reboot first.",
   "gpu.rebootLater": "Later",
   "gpu.rebootConfirm": "Unsaved work will be closed. Are you sure?",

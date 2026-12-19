@@ -50,6 +50,7 @@
   "gpu.cancelPending": "Değişikliği İptal Et",
   "gpu.pendingCancelled": "Bekleyen GPU değişikliği iptal edildi",
   "gpu.errBusy": "Harici GPU şu an bir uygulama tarafından kullanıldığı için Eco moda geçilemiyor. GPU kullanan uygulamaları kapatıp tekrar deneyin.",
+  "gpu.errBusyProc": "Harici GPU şu an {procs} tarafından kullanıldığı için Eco moda geçilemiyor. Kilitlenmeyi önlemek için işlem durduruldu.",
   "gpu.errPendingMux": "Önce bekleyen MUX değişikliğini iptal edin veya bilgisayarı yeniden başlatın.",
   "gpu.rebootLater": "Sonra",
   "gpu.rebootConfirm": "Kaydedilmemiş işlerin kapanacak, emin misin?",

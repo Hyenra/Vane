@@ -1,5 +1,6 @@
 use super::{read_trimmed, sensors::is_on_ac, write_sysfs};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -161,6 +162,89 @@ pub fn read_gpu_state(optimized_enabled: bool) -> GpuState {
     }
 }
 
+/// Discovers `/dev/dri/card*` and `/dev/dri/renderD*` nodes belonging to an NVIDIA dGPU (0x10de).
+fn discover_nvidia_dri_paths() -> HashSet<String> {
+    let mut paths = HashSet::new();
+    if let Ok(entries) = fs::read_dir("/sys/class/drm") {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let is_card = name.starts_with("card") && !name.contains('-');
+            let is_render = name.starts_with("renderD");
+            if !is_card && !is_render {
+                continue;
+            }
+            if let Some(vendor) = read_trimmed(&entry.path().join("device/vendor")) {
+                if vendor.eq_ignore_ascii_case("0x10de") {
+                    paths.insert(format!("/dev/dri/{name}"));
+                }
+            }
+        }
+    }
+    paths
+}
+
+/// Scans `/proc/[0-9]*/fd/*` for any active process holding `/dev/nvidia*` or the dGPU's
+/// `/dev/dri/{card*,renderD*}` nodes open. Must be checked BEFORE writing `dgpu_disable=1`
+/// to prevent `NVRM: Attempting to remove device ... with non-zero usage count!` kernel lockups.
+pub fn find_dgpu_holder_processes() -> Vec<String> {
+    let nvidia_dri = discover_nvidia_dri_paths();
+    let self_pid = std::process::id();
+    let mut holders = BTreeSet::new();
+
+    let Ok(proc_entries) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+
+    for entry in proc_entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid_str) = name.to_str() else {
+            continue;
+        };
+        if !pid_str.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if pid_str.parse::<u32>().ok() == Some(self_pid) {
+            continue;
+        }
+
+        let fd_dir = entry.path().join("fd");
+        let Ok(fds) = fs::read_dir(&fd_dir) else {
+            continue;
+        };
+
+        let mut uses_dgpu = false;
+        for fd in fds.flatten() {
+            if let Ok(target) = fs::read_link(fd.path()) {
+                let raw = target.to_string_lossy();
+                let clean = raw.strip_suffix(" (deleted)").unwrap_or(&raw);
+                if clean.starts_with("/dev/nvidia") || nvidia_dri.contains(clean) {
+                    uses_dgpu = true;
+                    break;
+                }
+            }
+        }
+
+        if uses_dgpu {
+            let comm = read_trimmed(&entry.path().join("comm"))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("pid:{pid_str}"));
+            holders.insert(comm);
+        }
+    }
+
+    holders.into_iter().collect()
+}
+
+/// Hard safety gate before PCI hot-remove (`dgpu_disable=1`).
+/// Refuses to write if any process still has an open handle on the NVIDIA dGPU.
+fn ensure_dgpu_idle_for_eco() -> Result<(), String> {
+    let holders = find_dgpu_holder_processes();
+    if !holders.is_empty() {
+        return Err(format!("ERR_GPU_BUSY:{}", holders.join(", ")));
+    }
+    Ok(())
+}
+
 fn is_nvidia_pci_active() -> bool {
     if let Ok(entries) = fs::read_dir("/sys/bus/pci/devices") {
         for entry in entries.flatten() {
@@ -218,6 +302,7 @@ pub fn set_gpu_mode(mode: &str) -> Result<(GpuState, bool), String> {
             write_pending_file(None);
             if let Some(d) = dgpu_path {
                 if read_trimmed(&d).as_deref() != Some("1") {
+                    ensure_dgpu_idle_for_eco()?;
                     write_sysfs(&d, "1").map_err(map_dgpu_write_error)?;
                 }
                 if read_trimmed(&d).as_deref() != Some("1") {
@@ -240,6 +325,9 @@ pub fn set_gpu_mode(mode: &str) -> Result<(GpuState, bool), String> {
             if let Some(d) = dgpu_path {
                 let target = if is_on_ac() { "0" } else { "1" };
                 if read_trimmed(&d).as_deref() != Some(target) {
+                    if target == "1" {
+                        ensure_dgpu_idle_for_eco()?;
+                    }
                     write_sysfs(&d, target).map_err(map_dgpu_write_error)?;
                 }
             } else {
@@ -289,4 +377,22 @@ pub fn set_panel_overdrive(enabled: bool) -> Result<bool, String> {
         .ok_or_else(|| "Panel Overdrive is not supported on this laptop".to_string())?;
     write_sysfs(&path, if enabled { "1" } else { "0" })?;
     Ok(read_trimmed(&path).as_deref() == Some("1"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dgpu_hot_remove_safety_lock_detects_holders() {
+        let holders = find_dgpu_holder_processes();
+        println!("DGPU_HOLDERS={:?}", holders);
+        let res = ensure_dgpu_idle_for_eco();
+        println!("ECO_GATE_RESULT={:?}", res);
+        if !holders.is_empty() {
+            assert!(res.is_err());
+            let err = res.unwrap_err();
+            assert!(err.starts_with("ERR_GPU_BUSY:"));
+        }
+    }
 }
