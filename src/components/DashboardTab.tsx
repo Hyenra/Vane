@@ -311,8 +311,9 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                     key={m}
                     type="button"
                     disabled={isDisabled}
+                    title={t(`gpu.${m}Desc`)}
                     onClick={() => triggerGpuMode(m)}
-                    className={`flex flex-col items-center justify-center gap-1 rounded-xl px-2 py-2.5 text-[12px] font-medium transition-colors ${
+                    className={`flex flex-col items-center justify-between gap-1 rounded-xl px-2 py-2.5 text-center transition-colors ${
                       isDisabled ? "cursor-wait opacity-75" : "cursor-pointer"
                     }`}
                     style={{
@@ -333,17 +334,30 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                           : "1px solid var(--border-subtle)",
                     }}
                   >
-                    <span className="flex items-center gap-1 font-semibold">
+                    <span className="flex items-center gap-1 text-[12px] font-semibold">
                       {isLoading && <Loader2 size={12} className="animate-spin" />}
                       <span>{t(`gpu.${m}`)}</span>
                     </span>
+                    <span
+                      className="line-clamp-2 text-[9.5px] leading-tight"
+                      style={{
+                        color: isCurrent
+                          ? "var(--accent-fg)"
+                          : isPending
+                            ? "var(--accent)"
+                            : "var(--text-muted)",
+                        opacity: isCurrent ? 0.85 : 1,
+                      }}
+                    >
+                      {t(`gpu.${m}Short`)}
+                    </span>
                     {isCurrent && (
-                      <span className="text-[9.5px] font-medium opacity-85">
+                      <span className="mt-0.5 rounded-full px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide" style={{ backgroundColor: "rgba(0,0,0,0.16)" }}>
                         {t("gpu.badgeActive")}
                       </span>
                     )}
                     {isPending && !isCurrent && (
-                      <span className="text-[9.5px] font-semibold">
+                      <span className="mt-0.5 text-[9px] font-semibold">
                         {t("gpu.badgePending")}
                       </span>
                     )}

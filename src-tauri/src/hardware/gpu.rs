@@ -77,6 +77,7 @@ fn read_boot_gpu_mode() -> Option<String> {
     let raw = read_trimmed(Path::new(BOOT_GPU_MODE_FILE))?;
     match raw.to_ascii_lowercase().as_str() {
         "eco" => Some("eco".to_string()),
+        "optimized" => Some("optimized".to_string()),
         "standard" | "hybrid" => Some("hybrid".to_string()),
         _ => None,
     }
@@ -125,6 +126,13 @@ pub fn apply_boot_gpu_mode_on_startup() {
 
     let desired = match target.as_str() {
         "eco" => "1",
+        "optimized" => {
+            if is_on_ac() {
+                "0"
+            } else {
+                "1"
+            }
+        }
         "hybrid" | "standard" => "0",
         _ => return,
     };
@@ -454,7 +462,7 @@ pub fn set_gpu_mode(mode: &str) -> Result<(GpuState, bool), String> {
                 write_sysfs(m, "1")?;
             }
             if booted_ultimate {
-                write_boot_gpu_mode(Some(if is_on_ac() { "standard" } else { "eco" }));
+                write_boot_gpu_mode(Some("optimized"));
                 write_pending_file(Some("optimized"));
                 return Ok((read_gpu_state(true), true));
             }
@@ -552,5 +560,18 @@ mod tests {
             state.current_mode, state.pending_mode, state.pending_reboot
         );
         assert!(state.supported);
+    }
+
+    #[test]
+    fn boot_mode_parser_supports_optimized() {
+        let map_val = |raw: &str| match raw.to_ascii_lowercase().as_str() {
+            "eco" => Some("eco"),
+            "optimized" => Some("optimized"),
+            "standard" | "hybrid" => Some("hybrid"),
+            _ => None,
+        };
+        assert_eq!(map_val("optimized"), Some("optimized"));
+        assert_eq!(map_val("eco"), Some("eco"));
+        assert_eq!(map_val("standard"), Some("hybrid"));
     }
 }

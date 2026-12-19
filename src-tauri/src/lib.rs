@@ -397,7 +397,7 @@ async fn cmd_set_gpu_mode(mode: String, state: State<'_, AppState>) -> Result<Gp
 #[tauri::command]
 async fn cmd_cancel_pending_gpu(state: State<'_, AppState>) -> Result<GpuState, String> {
     let opt_cur = state.config.lock().unwrap().gpu_optimized;
-    spawn_blocking(move || {
+    let gpu_state = spawn_blocking(move || {
         match send_request(&DaemonRequest::CancelPendingGpu {
             gpu_optimized: opt_cur,
         }) {
@@ -407,7 +407,16 @@ async fn cmd_cancel_pending_gpu(state: State<'_, AppState>) -> Result<GpuState, 
         }
     })
     .await
-    .map_err(|e| format!("GPU cancel task failed: {e}"))?
+    .map_err(|e| format!("GPU cancel task failed: {e}"))??;
+
+    if gpu_state.current_mode == "ultimate" {
+        let mut cfg = state.config.lock().unwrap();
+        if cfg.gpu_optimized {
+            cfg.gpu_optimized = false;
+            let _ = save_config(&cfg);
+        }
+    }
+    Ok(gpu_state)
 }
 
 #[tauri::command]
